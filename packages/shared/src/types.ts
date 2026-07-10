@@ -1,0 +1,391 @@
+// ============================================================
+// Kodepad — Shared Types (Phase 1: Core Collaboration & Execution)
+// ============================================================
+
+// ─── User & Auth ─────────────────────────────────────────────
+
+export interface User {
+  id: string;
+  clerk_id: string;
+  email: string | null;
+  username: string | null;
+  display_name: string | null;
+  avatar_url: string | null;
+  created_at: string;
+  deleted_at: string | null;
+}
+
+export interface UserProfileUpdate {
+  display_name?: string;
+  username?: string;
+  avatar_url?: string;
+}
+
+export interface UserClaims {
+  sub: string;   // Clerk user ID
+  email: string;
+}
+
+// ─── Rooms ───────────────────────────────────────────────────
+
+export type RoomType = 'public' | 'private' | 'college' | 'challenge' | 'showcase';
+
+export interface Room {
+  id: string;
+  nanoid: string;
+  title: string;
+  description: string;
+  room_type: RoomType;
+  language: string;
+  tags: string[];
+  is_live: boolean;
+  owner_id: string;
+  spectator_delay: number;
+  created_at: string;
+  closed_at: string | null;
+}
+
+export interface RoomCreateRequest {
+  title: string;
+  room_type: RoomType;
+  description?: string;
+  language?: string;
+  tags?: string[];
+}
+
+export interface RoomUpdateRequest {
+  title?: string;
+  description?: string;
+  tags?: string[];
+  is_live?: boolean;
+  room_type?: RoomType;
+  language?: string;
+  spectator_delay?: number;
+}
+
+export interface RoomWithMeta extends Room {
+  member_count: number;
+  owner: Pick<User, 'id' | 'username' | 'display_name' | 'avatar_url'>;
+}
+
+// ─── Room Members ────────────────────────────────────────────
+
+export type MemberRole = 'owner' | 'collaborator' | 'spectator' | 'banned';
+
+export interface RoomMember {
+  id: string;
+  room_id: string;
+  user_id: string;
+  role: MemberRole;
+  joined_at: string;
+}
+
+export interface RoomMemberWithUser extends RoomMember {
+  user: Pick<User, 'id' | 'username' | 'display_name' | 'avatar_url'>;
+}
+
+export interface RoleChangeRequest {
+  user_id: string;
+  role: Exclude<MemberRole, 'owner'>;
+}
+
+// ─── Invites ─────────────────────────────────────────────────
+
+export interface RoomInvite {
+  id: string;
+  room_id: string;
+  code: string;
+  created_by: string;
+  expires_at: string;
+  max_uses: number;
+  use_count: number;
+  revoked: boolean;
+  created_at: string;
+}
+
+export interface InviteCreateRequest {
+  expires_in_days?: number;   // default 7
+  max_uses?: number;          // 0 = unlimited
+}
+
+export interface InviteInfo extends RoomInvite {
+  room: Pick<Room, 'title' | 'nanoid'>;
+}
+
+// ─── Line Locks ──────────────────────────────────────────────
+
+export type LockType = 'hard' | 'soft';
+
+export interface LineLock {
+  id: string;
+  room_id: string;
+  user_id: string;
+  start_line: number;
+  end_line: number;
+  lock_type: LockType;
+  created_at: string;
+}
+
+export interface LineLockCreateRequest {
+  user_id: string;
+  start_line: number;
+  end_line: number;
+  lock_type: LockType;
+}
+
+export interface LineLockWithUser extends LineLock {
+  user: Pick<User, 'id' | 'username' | 'display_name'>;
+}
+
+// ─── Chat ────────────────────────────────────────────────────
+
+export interface ChatMessage {
+  id: string;
+  room_id: string;
+  user_id: string | null;
+  content: string;
+  created_at: string;
+}
+
+export interface ChatMessageWithUser extends ChatMessage {
+  user: Pick<User, 'id' | 'username' | 'display_name' | 'avatar_url'> | null;
+  reactions: MessageReaction[];
+}
+
+export interface MessageReaction {
+  id: string;
+  message_id: string;
+  user_id: string;
+  emoji: string;
+}
+
+export interface ChatSendPayload {
+  room_id: string;
+  content: string;
+}
+
+export interface ChatReactionPayload {
+  message_id: string;
+  emoji: string;
+}
+
+// ─── Code Execution ──────────────────────────────────────────
+
+export type SupportedLanguage =
+  | 'python'
+  | 'cpp'
+  | 'java'
+  | 'javascript'
+  | 'typescript'
+  | 'go'
+  | 'rust'
+  | 'ruby'
+  | 'php'
+  | 'csharp';
+
+export const LANGUAGE_DISPLAY_NAMES: Record<SupportedLanguage, string> = {
+  python: 'Python 3.12',
+  cpp: 'C++ 20',
+  java: 'Java 21',
+  javascript: 'JavaScript (Node.js 22)',
+  typescript: 'TypeScript 5.7',
+  go: 'Go 1.22',
+  rust: 'Rust 1.78',
+  ruby: 'Ruby 3.3',
+  php: 'PHP 8.3',
+  csharp: 'C# 12',
+};
+
+export const JUDGE0_LANGUAGE_IDS: Record<SupportedLanguage, number> = {
+  python: 71,
+  cpp: 54,
+  java: 62,
+  javascript: 93,
+  typescript: 94,
+  go: 60,
+  rust: 73,
+  ruby: 72,
+  php: 68,
+  csharp: 51,
+};
+
+export interface ExecutionRequest {
+  language: SupportedLanguage;
+  code: string;
+  stdin?: string;
+}
+
+export interface ExecutionResult {
+  stdout: string | null;
+  stderr: string | null;
+  exit_code: number | null;
+  time: string | null;      // CPU time (seconds)
+  memory: number | null;    // Memory used (KB)
+  status: string;
+  token: string;
+}
+
+export interface ExecutionStatus {
+  token: string;
+  status: 'processing' | 'completed' | 'error';
+  result?: ExecutionResult;
+}
+
+// ─── AI ──────────────────────────────────────────────────────
+
+export interface GhostTextRequest {
+  context_before: string;
+  context_after: string;
+  language: string;
+  cursor_line: number;
+  cursor_column: number;
+}
+
+export interface GhostTextResponse {
+  completion: string;
+  cached: boolean;
+}
+
+// ─── WebSocket Messages ─────────────────────────────────────
+
+export type WSMessageType =
+  | 'chat:message'
+  | 'chat:reaction'
+  | 'awareness:update'
+  | 'room:user_joined'
+  | 'room:user_left'
+  | 'room:role_changed'
+  | 'room:lock_updated'
+  | 'room:spectator_delay_changed'
+  | 'error';
+
+export interface WSMessage<T = unknown> {
+  type: WSMessageType;
+  payload: T;
+  timestamp: string;
+}
+
+export interface ChatWSMessage {
+  message: ChatMessageWithUser;
+}
+
+export interface ChatReactionWSMessage {
+  message_id: string;
+  emoji: string;
+  user_id: string;
+  action: 'add' | 'remove';
+}
+
+export interface UserPresenceEvent {
+  user_id: string;
+  username: string | null;
+  display_name: string | null;
+  avatar_url: string | null;
+  role: MemberRole;
+}
+
+// ─── API Responses ───────────────────────────────────────────
+
+export interface ApiResponse<T = unknown> {
+  success: boolean;
+  data?: T;
+  error?: ApiError;
+}
+
+export interface ApiError {
+  code: string;
+  message: string;
+  details?: Record<string, unknown>;
+}
+
+export interface PaginatedResponse<T> extends ApiResponse<T[]> {
+  pagination: {
+    total: number;
+    offset: number;
+    limit: number;
+  };
+}
+
+// ─── Clerk Webhooks ─────────────────────────────────────────
+
+export interface ClerkWebhookEvent {
+  data: {
+    id: string;
+    email_addresses: Array<{ email_address: string }>;
+    username?: string;
+    first_name?: string;
+    last_name?: string;
+    image_url?: string;
+    created_at: number;
+  };
+  object: 'event';
+  type: 'user.created' | 'user.updated' | 'user.deleted';
+}
+
+// ─── Yjs / Collaboration ────────────────────────────────────
+
+export interface AwarenessState {
+  user_id: string;
+  username: string;
+  display_name: string;
+  color: string;
+  cursor: CursorState | null;
+}
+
+export interface CursorState {
+  line: number;
+  column: number;
+  selection: SelectionRange | null;
+}
+
+export interface SelectionRange {
+  start_line: number;
+  start_column: number;
+  end_line: number;
+  end_column: number;
+}
+
+// ─── Spectator Delay ─────────────────────────────────────────
+
+export interface SpectatorState {
+  delay_seconds: number;
+  is_live: boolean;
+  remaining_ms: number;      // ms until spectator catches up
+  total_delay_ms: number;
+}
+
+// ─── Config / Env ────────────────────────────────────────────
+
+export interface ServerConfig {
+  port: number;
+  node_env: string;
+  client_origin: string;
+
+  clerk: {
+    secret_key: string;
+    publishable_key: string;
+    webhook_secret: string;
+  };
+
+  supabase: {
+    url: string;
+    anon_key: string;
+    service_role_key: string;
+  };
+
+  redis: {
+    url: string;
+  };
+
+  judge0: {
+    url: string;
+    auth_token: string;
+    rate_limit_per_min: number;
+  };
+
+  groq: {
+    api_key: string;
+    model: string;
+    rate_limit_per_min: number;
+  };
+}
