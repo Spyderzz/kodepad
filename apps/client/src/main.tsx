@@ -19,6 +19,8 @@ ReactDOM.createRoot(rootElement).render(
       publishableKey={CLERK_PUBLISHABLE_KEY}
       signInUrl="/sign-in"
       signUpUrl="/sign-up"
+      // Clerk handles session token refresh automatically
+      // Tokens are refreshed 55 minutes into the 60-minute expiry window
     >
       <App />
     </ClerkProvider>
