@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { useParams, Link } from 'react-router-dom';
+import { useAuth } from '@clerk/clerk-react';
 import type { SpectatorState } from '@kodepad/shared';
 
 // ─── Loading State ─────────────────────────────────────────
@@ -50,10 +51,24 @@ function DelayIndicator({ state }: { state: SpectatorState }) {
   );
 }
 
+// ─── Sign-Up CTA Badge (for anonymous spectators) ────────
+
+function SignUpCtaBadge() {
+  return (
+    <Link
+      to="/sign-up"
+      className="rounded-md border border-brand-700/50 bg-brand-900/20 px-2.5 py-1 text-xs text-brand-300 hover:bg-brand-900/40 hover:text-brand-200 transition-colors"
+    >
+      Sign up to edit
+    </Link>
+  );
+}
+
 // ─── Room Page ────────────────────────────────────────────
 
 export default function RoomPage() {
   const { nanoid } = useParams<{ nanoid: string }>();
+  const { isSignedIn, isLoaded } = useAuth();
   const [loading] = useState(false);
   const [error] = useState<string | null>(null);
   const [isSpectator] = useState(false);
@@ -76,12 +91,12 @@ export default function RoomPage() {
         <div className="text-center">
           <p className="mb-2 text-lg text-red-400">{error}</p>
           <p className="text-sm text-surface-500">Room not found or unavailable</p>
-          <a
-            href="/"
+          <Link
+            to="/"
             className="mt-4 inline-block text-brand-400 hover:text-brand-300 transition-colors"
           >
             Back to home
-          </a>
+          </Link>
         </div>
       </div>
     );
@@ -93,9 +108,9 @@ export default function RoomPage() {
       <div className="flex h-full items-center justify-center">
         <div className="text-center">
           <p className="text-surface-400">No room specified</p>
-          <a href="/" className="mt-2 inline-block text-brand-400 hover:text-brand-300 transition-colors">
+          <Link to="/" className="mt-2 inline-block text-brand-400 hover:text-brand-300 transition-colors">
             Back to home
-          </a>
+          </Link>
         </div>
       </div>
     );
@@ -110,6 +125,9 @@ export default function RoomPage() {
           <span className="text-xs text-surface-500">javascript</span>
         </div>
         <div className="flex items-center gap-2">
+          {/* Anonymous sign-up CTA (persistent subtle badge) */}
+          {isLoaded && !isSignedIn && <SignUpCtaBadge />}
+
           {isSpectator && <DelayIndicator state={spectatorState} />}
           <button className="rounded bg-brand-600 px-3 py-1 text-xs font-medium text-white hover:bg-brand-500 transition-colors">
             Run ▶
@@ -140,9 +158,9 @@ export default function RoomPage() {
           <div className="border-t border-surface-800 p-2">
             <input
               type="text"
-              placeholder="Send a message..."
-              disabled
-              className="w-full rounded bg-surface-800 px-2.5 py-1.5 text-xs text-white placeholder-surface-500 outline-none"
+              placeholder={isSignedIn ? 'Send a message...' : 'Sign in to chat'}
+              disabled={!isSignedIn}
+              className="w-full rounded bg-surface-800 px-2.5 py-1.5 text-xs text-white placeholder-surface-500 outline-none disabled:opacity-50"
             />
           </div>
         </div>

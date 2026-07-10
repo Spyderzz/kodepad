@@ -5,7 +5,9 @@ import helmet from 'helmet';
 import { config } from './lib/config.js';
 import { logger } from './lib/logger.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
+import { clerkAuth } from './middleware/auth.js';
 import apiRoutes from './routes/index.js';
+import webhookRoutes from './routes/webhooks.js';
 
 const app = express();
 const server = http.createServer(app);
@@ -19,6 +21,11 @@ app.use(
     credentials: true,
   }),
 );
+
+// Webhook route — needs raw body BEFORE json parser
+app.use('/api/v1/webhooks', express.raw({ type: 'application/json' }), webhookRoutes);
+
+// Standard body parsing for all other routes
 app.use(express.json({ limit: '5mb' }));
 app.use(express.urlencoded({ extended: true }));
 
@@ -32,22 +39,9 @@ app.use((req, _res, next) => {
   next();
 });
 
-// ─── Clerk JWT Authentication Middleware ─────────────────────
+// ─── Clerk JWT Authentication ────────────────────────────────
 
-app.use('/api/v1', (req, _res, next) => {
-  const authHeader = req.headers.authorization;
-  if (!authHeader?.startsWith('Bearer ')) {
-    // No token — continue as anonymous
-    next();
-    return;
-  }
-
-  // TODO: Verify Clerk JWT and attach req.user
-  // const token = authHeader.slice(7);
-  // const payload = await verifyToken(token);
-  // if (payload) { req.user = { sub: payload.sub, email: payload.email }; }
-  next();
-});
+app.use('/api/v1', clerkAuth);
 
 // ─── Routes ──────────────────────────────────────────────────
 
