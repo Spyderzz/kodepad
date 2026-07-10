@@ -1,0 +1,106 @@
+version: "3.8"
+
+# Judge0 CE v1.13.1 — Self-hosted code execution engine
+# Runs in an isolated Docker network separate from the app.
+# IMPORTANT: Never expose Judge0 API directly. Always proxy through Kodepad backend.
+# Reference: https://github.com/judge0/judge0
+
+services:
+  # ─── Judge0 Database ────────────────────────────────────
+  judge0-db:
+    image: postgres:16-alpine
+    container_name: kodepad-judge0-db
+    environment:
+      POSTGRES_USER: judge0
+      POSTGRES_PASSWORD: judge0_pass
+      POSTGRES_DB: judge0
+    volumes:
+      - judge0-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U judge0"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - judge0-net
+    restart: unless-stopped
+
+  # ─── Judge0 Redis ───────────────────────────────────────
+  judge0-redis:
+    image: redis:7.4-alpine
+    container_name: kodepad-judge0-redis
+    volumes:
+      - judge0-redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - judge0-net
+    restart: unless-stopped
+
+  # ─── Judge0 Server (API) ────────────────────────────────
+  judge0-server:
+    image: judge0/judge0:1.13.1
+    container_name: kodepad-judge0-server
+    ports:
+      - "2358:2358"
+    environment:
+      JUDGE0_SERVICE_NAME: judge0-server
+      JUDGE0_DATABASE_URL: postgres://judge0:judge0_pass@judge0-db:5432/judge0
+      JUDGE0_REDIS_URL: redis://judge0-redis:6379/0
+      JUDGE0_AUTH_TOKEN: ${JUDGE0_AUTH_TOKEN:-change_me_in_production}
+      RAILS_ENV: production
+      RAILS_LOG_TO_STDOUT: "true"
+      # Security: non-privileged mode, resource limits
+      JUDGE0_ALLOW_CPUSET: "false"
+      JUDGE0_MAX_CPU_TIME: "5"
+      JUDGE0_MAX_REAL_TIME: "10"
+      JUDGE0_MAX_MEMORY: "256000"
+      JUDGE0_MAX_STACK: "64000"
+      JUDGE0_MAX_PROCESSES: "60"
+    volumes:
+      - judge0-server-data:/tmp
+    depends_on:
+      judge0-db:
+        condition: service_healthy
+      judge0-redis:
+        condition: service_healthy
+    networks:
+      - judge0-net
+    restart: unless-stopped
+
+  # ─── Judge0 Workers ─────────────────────────────────────
+  judge0-workers:
+    image: judge0/judge0:1.13.1
+    container_name: kodepad-judge0-workers
+    command: ["bash", "-c", "until bundle exec rails runner 'puts \"DB ready\"' 2>/dev/null; do sleep 2; done; bundle exec good_job start"]
+    environment:
+      JUDGE0_SERVICE_NAME: judge0-workers
+      JUDGE0_DATABASE_URL: postgres://judge0:judge0_pass@judge0-db:5432/judge0
+      JUDGE0_REDIS_URL: redis://judge0-redis:6379/0
+      JUDGE0_AUTH_TOKEN: ${JUDGE0_AUTH_TOKEN:-change_me_in_production}
+      RAILS_ENV: production
+      RAILS_LOG_TO_STDOUT: "true"
+    depends_on:
+      judge0-db:
+        condition: service_healthy
+      judge0-redis:
+        condition: service_healthy
+    networks:
+      - judge0-net
+    restart: unless-stopped
+
+volumes:
+  judge0-db-data:
+  judge0-redis-data:
+  judge0-server-data:
+
+networks:
+  judge0-net:
+    name: judge0-net
+    driver: bridge
+    # Isolated network — no external connectivity
+    internal: false   # workers need internet for apt/pip (language packages)
+    # To fully isolate: set internal: true and pre-load all language packages

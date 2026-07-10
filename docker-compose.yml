@@ -1,0 +1,48 @@
+version: "3.8"
+
+services:
+  # ─── PostgreSQL 17 ──────────────────────────────────────
+  postgres:
+    image: postgres:17-alpine
+    container_name: kodepad-postgres
+    environment:
+      POSTGRES_USER: kodepad
+      POSTGRES_PASSWORD: kodepad_dev
+      POSTGRES_DB: kodepad
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./scripts/init-db.sql:/docker-entrypoint-initdb.d/init-db.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kodepad"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - kodepad-net
+
+  # ─── Redis 7.4 ───────────────────────────────────────────
+  redis:
+    image: redis:7.4-alpine
+    container_name: kodepad-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - kodepad-net
+
+volumes:
+  pgdata:
+  redisdata:
+
+networks:
+  kodepad-net:
+    name: kodepad-net
+    driver: bridge
