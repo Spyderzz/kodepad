@@ -1,0 +1,220 @@
+/**
+ * College Verification Tests
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+// ─── Mocks ──────────────────────────────────────────────────────
+
+vi.mock('../services/resend.js', () => ({
+  resend: { emails: { send: vi.fn().mockResolvedValue({}) } },
+  generateOtp: vi.fn(() => '123456'),
+  sendOtpEmail: vi.fn().mockResolvedValue(true),
+  OTP_TTL_MINUTES: 10,
+}));
+
+vi.mock('../services/supabase.js', () => ({
+  supabase: { from: vi.fn() },
+}));
+
+const redisStore = new Map<string, { value: string; ttl: number; expires: number }>();
+vi.mock('../services/redis.js', () => ({
+  redis: {
+    get: vi.fn((key: string) => {
+      const entry = redisStore.get(key);
+      if (!entry || Date.now() > entry.expires) return Promise.resolve(null);
+      return Promise.resolve(entry.value);
+    }),
+    set: vi.fn((key: string, value: string) => {
+      redisStore.set(key, { value, ttl: 3600, expires: Date.now() + 3600000 });
+      return Promise.resolve('OK');
+    }),
+    incr: vi.fn((key: string) => {
+      const entry = redisStore.get(key);
+      const val = entry ? parseInt(entry.value) + 1 : 1;
+      redisStore.set(key, { value: String(val), ttl: 3600, expires: Date.now() + 3600000 });
+      return Promise.resolve(val);
+    }),
+    expire: vi.fn().mockResolvedValue(1),
+    del: vi.fn().mockResolvedValue(1),
+  },
+}));
+
+vi.mock('../lib/config.js', () => ({
+  config: {
+    clerk: { secret_key: 'test', publishable_key: 'test', webhook_secret: 'test' },
+    supabase: { url: 'https://test.supabase.co', anon_key: 'test', service_role_key: 'test' },
+    redis: { url: 'redis://localhost:6379' },
+    judge0: { url: 'http://localhost:2358', auth_token: 'test', rate_limit_per_min: 10, timeout: 30000 },
+    groq: { api_key: 'test', model: 'test', rate_limit_per_min: 20 },
+    resend: { api_key: 're_test' },
+  },
+}));
+
+function buildChain(resolvedValue?: unknown) {
+  const thenFn = resolvedValue
+    ? vi.fn((resolve: (v: unknown) => unknown) => resolve(resolvedValue))
+    : vi.fn((resolve: (v: unknown) => unknown) => resolve({ data: null, error: null }));
+
+  const chain = {
+    select: vi.fn(() => chain),
+    insert: vi.fn(() => chain),
+    update: vi.fn(() => chain),
+    upsert: vi.fn(() => chain),
+    delete: vi.fn(() => chain),
+    eq: vi.fn(() => chain),
+    neq: vi.fn(() => chain),
+    in: vi.fn(() => chain),
+    is: vi.fn(() => chain),
+    order: vi.fn(() => chain),
+    limit: vi.fn(() => chain),
+    range: vi.fn(() => chain),
+    single: vi.fn(() => Promise.resolve(resolvedValue ?? { data: null, error: null })),
+    maybeSingle: vi.fn(() => Promise.resolve(resolvedValue ?? { data: null, error: null })),
+    then: thenFn,
+  };
+  return chain;
+}
+
+// ─── Tests ────────────────────────────────────────────────────
+
+describe('College Verification', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    redisStore.clear();
+  });
+
+  it('extracts domain from .edu email', async () => {
+    const { requestVerification } = await import('../services/college.js');
+    const { supabase } = await import('../services/supabase.js');
+
+    // Mock: no existing college, create one
+    let callCount = 0;
+    (vi.mocked(supabase.from)).mockImplementation((table: string) => {
+      callCount++;
+      if (table === 'colleges' && callCount === 1) {
+        return {
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
+        } as never;
+      }
+      if (table === 'colleges' && callCount === 2) {
+        return {
+          insert: vi.fn().mockReturnThis(),
+          select: vi.fn().mockReturnThis(),
+          single: vi.fn().mockResolvedValue({
+            data: { id: 'c1', name: 'Test University', domain: 'test.edu', status: 'active', student_count: 0, logo_url: null, created_at: new Date().toISOString() },
+            error: null,
+          }),
+        } as never;
+      }
+      if (table === 'verification_codes') {
+        return {
+          insert: vi.fn().mockResolvedValue({ data: null, error: null }),
+        } as never;
+      }
+      return {
+        select: vi.fn().mockResolvedValue({ data: null, error: null }),
+      } as never;
+    });
+
+    const result = await requestVerification('student@test.edu');
+    expect(result.success).toBe(true);
+    expect(result.message).toContain('Verification code sent');
+  });
+
+  it('rejects non-academic email', async () => {
+    const { requestVerification } = await import('../services/college.js');
+    const result = await requestVerification('user@gmail.com');
+    expect(result.success).toBe(false);
+    expect(result.message).toContain('.edu');
+  });
+
+  it('rejects invalid email format', async () => {
+    const { requestVerification } = await import('../services/college.js');
+    const result = await requestVerification('notanemail');
+    expect(result.success).toBe(false);
+  });
+
+  it('confirms OTP and marks user as verified', async () => {
+    const { confirmVerification } = await import('../services/college.js');
+    const { supabase } = await import('../services/supabase.js');
+
+    let callCount = 0;
+    (vi.mocked(supabase.from)).mockImplementation(() => {
+      callCount++;
+      if (callCount === 1) {
+        // verification_codes query: select().eq().is().order().limit().maybeSingle()
+        return buildChain({
+          data: {
+            id: 'vc1', email: 'student@test.edu', code: '123456',
+            college_id: 'c1', attempts: 0,
+            expires_at: new Date(Date.now() + 600000).toISOString(),
+            verified_at: null,
+          },
+          error: null,
+        });
+      }
+      // remaining calls: update, upsert etc.
+      return buildChain({ data: null, error: null });
+    });
+
+    const result = await confirmVerification('student@test.edu', '123456', 'u1');
+    expect(result.success).toBe(true);
+    expect(result.message).toContain('verified');
+  });
+
+  it('rejects wrong OTP code', async () => {
+    const { confirmVerification } = await import('../services/college.js');
+    const { supabase } = await import('../services/supabase.js');
+
+    (vi.mocked(supabase.from)).mockImplementation(() => buildChain({
+      data: {
+        id: 'vc1', email: 'student@test.edu', code: '123456',
+        college_id: 'c1', attempts: 1,
+        expires_at: new Date(Date.now() + 600000).toISOString(),
+        verified_at: null,
+      },
+      error: null,
+    }));
+
+    const result = await confirmVerification('student@test.edu', '999999', 'u1');
+    expect(result.success).toBe(false);
+    expect(result.message).toContain('attempt');
+  });
+
+  it('returns verification status for verified user', async () => {
+    const { getVerificationStatus } = await import('../services/college.js');
+    const { supabase } = await import('../services/supabase.js');
+
+    let callCount = 0;
+    (vi.mocked(supabase.from)).mockImplementation(() => {
+      callCount++;
+      if (callCount === 1) {
+        // users query
+        return {
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          single: vi.fn().mockResolvedValue({ data: { college_verified_at: new Date().toISOString() }, error: null }),
+        } as never;
+      }
+      // college_members query
+      return {
+        select: vi.fn().mockReturnThis(),
+        eq: vi.fn().mockReturnThis(),
+        maybeSingle: vi.fn().mockResolvedValue({
+          data: {
+            college_id: 'c1',
+            verified_at: new Date().toISOString(),
+            colleges: { id: 'c1', name: 'Test University', domain: 'test.edu', status: 'active', student_count: 0, logo_url: null, created_at: new Date().toISOString() },
+          },
+          error: null,
+        }),
+      } as never;
+    });
+
+    const status = await getVerificationStatus('u1');
+    expect(status.isVerified).toBe(true);
+    expect(status.college?.name).toBe('Test University');
+  });
+});
