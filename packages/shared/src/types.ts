@@ -455,6 +455,49 @@ export interface VerifiedCollegeInfo {
   verified_at: string;
 }
 
+// ─── Room Discovery ─────────────────────────────────────────
+
+export type DiscoverTab = 'live' | 'trending' | 'my_college' | 'tutorials';
+
+export interface DiscoverQuery {
+  tab?: DiscoverTab;
+  language?: string;
+  college_id?: string;
+  q?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface DiscoverRoom extends RoomWithMeta {
+  trending_score?: number;
+  activity_score?: number;
+}
+
+// ─── GitHub Import ─────────────────────────────────────────
+
+export interface GitHubRepo {
+  id: number;
+  name: string;
+  full_name: string;
+  owner: string;
+  description: string | null;
+  language: string | null;
+  default_branch: string;
+  private: boolean;
+  updated_at: string;
+}
+
+export interface GitHubTreeNode {
+  path: string;
+  type: 'tree' | 'blob';
+  size?: number;
+}
+
+export interface ImportRepoRequest {
+  repo_url: string;
+  branch?: string;
+}
+
 // ─── Config / Env ────────────────────────────────────────────
 
 export interface ServerConfig {
@@ -493,5 +536,11 @@ export interface ServerConfig {
 
   resend: {
     api_key: string;
+  };
+
+  github: {
+    token: string;
+    client_id: string;
+    client_secret: string;
   };
 }

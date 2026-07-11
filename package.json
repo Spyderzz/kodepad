@@ -36,6 +36,7 @@
     "npm": ">=10.0.0"
   },
   "dependencies": {
+    "@octokit/rest": "22.0.1",
     "resend": "6.17.2"
   }
 }
