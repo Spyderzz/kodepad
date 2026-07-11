@@ -429,6 +429,32 @@ export interface CreateFileRequest {
   language?: string;
 }
 
+// ─── College Verification ───────────────────────────────
+
+export interface College {
+  id: string;
+  name: string;
+  domain: string;
+  logo_url: string | null;
+  student_count: number;
+  status: 'pending' | 'active' | 'rejected';
+  created_at: string;
+}
+
+export interface VerificationRequest {
+  email: string;
+}
+
+export interface VerificationConfirmPayload {
+  email: string;
+  code: string;
+}
+
+export interface VerifiedCollegeInfo {
+  college: College;
+  verified_at: string;
+}
+
 // ─── Config / Env ────────────────────────────────────────────
 
 export interface ServerConfig {
@@ -463,5 +489,9 @@ export interface ServerConfig {
     api_key: string;
     model: string;
     rate_limit_per_min: number;
+  };
+
+  resend: {
+    api_key: string;
   };
 }

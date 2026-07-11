@@ -185,3 +185,33 @@ export interface FileMetadataRow {
   created_by: string | null;
   created_at: string;
 }
+
+// ─── Colleges & Verification ─────────────────────────────
+
+export interface College {
+  id: string;
+  name: string;
+  domain: string;
+  logo_url: string | null;
+  student_count: number;
+  status: 'pending' | 'active' | 'rejected';
+  created_at: string;
+}
+
+export interface VerificationCodeRow {
+  id: string;
+  email: string;
+  code: string;
+  college_id: string | null;
+  attempts: number;
+  expires_at: string;
+  verified_at: string | null;
+  created_at: string;
+}
+
+export interface CollegeMemberRow {
+  id: string;
+  college_id: string;
+  user_id: string;
+  verified_at: string;
+}

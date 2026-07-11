@@ -21,6 +21,7 @@ export default defineConfig({
       SUPABASE_SERVICE_ROLE_KEY: 'mock-service-role-key-for-testing',
       JUDGE0_AUTH_TOKEN: 'mock-judge0-auth-token-for-testing',
       GROQ_API_KEY: 'gsk_mock_groq_key_for_testing',
+      RESEND_API_KEY: 're_mock_resend_key_for_testing',
       NODE_ENV: 'test',
     },
   },

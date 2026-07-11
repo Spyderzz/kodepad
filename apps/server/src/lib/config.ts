@@ -55,4 +55,8 @@ export const config: ServerConfig = {
     model: optional('GROQ_MODEL', 'llama3-70b-8192'),
     rate_limit_per_min: optionalInt('GROQ_RATE_LIMIT', 20),
   },
+
+  resend: {
+    api_key: required('RESEND_API_KEY'),
+  },
 };

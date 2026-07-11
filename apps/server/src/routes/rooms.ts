@@ -139,6 +139,23 @@ router.post('/', requireAuth, async (req, res, next) => {
       return;
     }
 
+    // College rooms require college verification
+    if (room_type === 'college') {
+      const { data: user } = await supabase
+        .from('users')
+        .select('college_verified_at')
+        .eq('id', dbUserId)
+        .single();
+
+      if (!user?.college_verified_at) {
+        res.status(403).json({
+          success: false,
+          error: { code: 'COLLEGE_NOT_VERIFIED', message: 'You must verify your college email to create college rooms' },
+        });
+        return;
+      }
+    }
+
     const nanoid = generateNanoid(12);
 
     const { data: room, error } = await supabase
