@@ -3,12 +3,16 @@ import authRoutes from './auth.js';
 import roomRoutes from './rooms.js';
 import executeRoutes from './execute.js';
 import aiRoutes from './ai.js';
+import contributionRoutes from './contributions.js';
+import vfsRoutes from './vfs.js';
 
 const router = Router();
 
 // API v1 routes
 router.use('/auth', authRoutes);
 router.use('/rooms', roomRoutes);
+router.use('/rooms', contributionRoutes);
+router.use('/rooms', vfsRoutes);
 router.use('/execute', executeRoutes);
 router.use('/ai', aiRoutes);
 // Webhooks are mounted separately in index.ts with raw body parser

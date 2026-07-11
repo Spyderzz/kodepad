@@ -150,3 +150,38 @@ export interface RoomMemberWithUser extends RoomMemberRow {
     avatar_url: string | null;
   } | null;
 }
+
+// ─── Contribution tables ──────────────────────────────────
+
+export interface ContributionRequestRow {
+  id: string;
+  room_id: string;
+  requester_id: string;
+  status: 'pending' | 'approved' | 'rejected' | 'expired' | 'merged';
+  message: string;
+  shadow_redis_key: string | null;
+  created_at: string;
+  expires_at: string;
+  decided_at: string | null;
+  decided_by: string | null;
+  merged_at: string | null;
+}
+
+export interface ContributorStatsRow {
+  id: string;
+  room_id: string;
+  user_id: string;
+  approved_count: number;
+  rejected_count: number;
+}
+
+// ─── VFS ──────────────────────────────────────────────────
+
+export interface FileMetadataRow {
+  id: string;
+  room_id: string;
+  path: string;
+  language: string;
+  created_by: string | null;
+  created_at: string;
+}

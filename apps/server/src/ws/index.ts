@@ -6,6 +6,7 @@ import type { IncomingMessage } from 'node:http';
 import type { WebSocket } from 'ws';
 import { logger } from '../lib/logger.js';
 import { handleYjsConnection } from './yjsHandler.js';
+import { handleShadowConnection } from './shadowHandler.js';
 import { handleChatEvent, registerChatClient, unregisterChatClient } from './chatHandler.js';
 import { verifyToken } from '../services/clerk.js';
 import { supabase } from '../services/supabase.js';
@@ -50,6 +51,19 @@ async function resolveAuth(token?: string) {
  */
 export async function handleWsConnection(ws: WebSocket, req: IncomingMessage): Promise<void> {
   const url = req.url ?? '';
+
+  // Route: /ws/shadow/:roomNanoid/:requestId — Shadow doc editing
+  const shadowMatch = url.match(/^\/ws\/shadow\/([a-zA-Z0-9_-]+)\/([a-zA-Z0-9_-]+)/);
+  if (shadowMatch) {
+    const roomNanoid = shadowMatch[1];
+    const requestId = shadowMatch[2];
+    const params = new URLSearchParams(url.includes('?') ? url.split('?')[1] : '');
+    const token = params.get('token') ?? undefined;
+
+    logger.debug('Shadow WS connection', { room: roomNanoid, request_id: requestId, hasToken: !!token });
+    handleShadowConnection(ws, req, roomNanoid, requestId, token);
+    return;
+  }
 
   // Route: /ws/room/:nanoid — Yjs CRDT sync
   const roomMatch = url.match(/^\/ws\/room\/([a-zA-Z0-9_-]+)/);
