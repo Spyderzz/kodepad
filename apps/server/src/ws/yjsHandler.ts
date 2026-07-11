@@ -1,0 +1,292 @@
+/**
+ * Yjs Document Relay Handler
+ *
+ * Manages Yjs document instances per room and handles WebSocket connections
+ * for real-time collaborative editing. Uses y-websocket's setupWSConnection
+ * for the core relay with awareness, and extends it with Kodepad-specific
+ * features: room authorization, spectator delay, and periodic snapshots.
+ */
+import type { IncomingMessage } from 'node:http';
+import type { WebSocket } from 'ws';
+import * as Y from 'yjs';
+import { setupWSConnection, docs as yDocs } from 'y-websocket/bin/utils.js';
+import { supabase } from '../services/supabase.js';
+import { verifyToken } from '../services/clerk.js';
+import { logger } from '../lib/logger.js';
+import { SpectatorDelay } from './spectatorDelay.js';
+
+// ─── Types ──────────────────────────────────────────────────────
+
+interface RoomInfo {
+  id: string;
+  owner_id: string;
+  spectator_delay: number;
+}
+
+interface UserInfo {
+  dbUserId: string | null;
+  isOwner: boolean;
+  isSpectator: boolean;
+  username: string;
+  color: string;
+  avatarUrl: string;
+}
+
+// ─── Room State ─────────────────────────────────────────────────
+
+const roomStates = new Map<string, {
+  info: RoomInfo;
+  yDoc: Y.Doc;
+  spectatorDelay: SpectatorDelay | null;
+  snapshotInterval: ReturnType<typeof setInterval> | null;
+}>();
+
+const COLOR_PALETTE = [
+  '#7c3aed', '#2563eb', '#059669', '#d97706',
+  '#dc2626', '#0891b2', '#7c2d12', '#4f46e5',
+  '#be123c', '#0d9488', '#9333ea', '#ca8a04',
+];
+
+const SPECTATOR_COLOR = '#6b7280'; // Gray for spectator cursors
+
+// ─── Helpers ────────────────────────────────────────────────────
+
+function hashUserId(id: string): number {
+  let hash = 0;
+  for (let i = 0; i < id.length; i++) {
+    hash = ((hash << 5) - hash) + id.charCodeAt(i);
+    hash |= 0; // Convert to 32-bit integer
+  }
+  return Math.abs(hash);
+}
+
+function getUserColor(userId: string): string {
+  return COLOR_PALETTE[hashUserId(userId) % COLOR_PALETTE.length];
+}
+
+/**
+ * Validate that a room exists and is accessible.
+ * Returns room info or null if invalid.
+ */
+async function validateRoomAccess(
+  roomNanoid: string,
+  token?: string,
+): Promise<{ room: RoomInfo; user: UserInfo } | { error: string; code: number }> {
+  try {
+    // Fetch room
+    const { data: room, error: roomError } = await supabase
+      .from('rooms')
+      .select('id, owner_id, spectator_delay, is_live, closed_at')
+      .eq('nanoid', roomNanoid)
+      .maybeSingle();
+
+    if (roomError || !room) {
+      return { error: 'Room not found', code: 4004 };
+    }
+
+    if (!room.is_live || room.closed_at) {
+      return { error: 'Room is closed', code: 4003 };
+    }
+
+    // Resolve user
+    let dbUserId: string | null = null;
+    let isOwner = false;
+    let isSpectator = true;
+    let username = 'Anonymous';
+    let avatarUrl = '';
+
+    if (token) {
+      const payload = await verifyToken(token);
+      if (payload && payload.sub) {
+        const { data: userData } = await supabase
+          .from('users')
+          .select('id, username, display_name, avatar_url')
+          .eq('clerk_id', payload.sub)
+          .single();
+
+        if (userData) {
+          dbUserId = userData.id;
+          username = userData.display_name ?? userData.username ?? 'User';
+          avatarUrl = userData.avatar_url ?? '';
+
+          // Get role in this room
+          const { data: member } = await supabase
+            .from('room_members')
+            .select('role')
+            .eq('room_id', room.id)
+            .eq('user_id', dbUserId)
+            .maybeSingle();
+
+          if (member) {
+            if (member.role === 'banned') {
+              return { error: 'You are banned from this room', code: 4003 };
+            }
+            isOwner = member.role === 'owner';
+            isSpectator = member.role === 'spectator';
+          }
+        }
+      }
+    }
+
+    const color = isSpectator ? SPECTATOR_COLOR : getUserColor(dbUserId ?? roomNanoid);
+
+    return {
+      room: { id: room.id, owner_id: room.owner_id, spectator_delay: room.spectator_delay },
+      user: { dbUserId, isOwner, isSpectator, username, color, avatarUrl },
+    };
+  } catch (err) {
+    logger.error('Room access validation error', { error: (err as Error).message });
+    return { error: 'Internal error', code: 5000 };
+  }
+}
+
+/**
+ * Get or create the Yjs document state for a room.
+ */
+function getOrCreateRoomDoc(roomNanoid: string, roomInfo: RoomInfo): Y.Doc {
+  let state = roomStates.get(roomNanoid);
+  if (state) return state.yDoc;
+
+  const yDoc = new Y.Doc();
+  const spectatorDelay = roomInfo.spectator_delay > 0
+    ? new SpectatorDelay(roomInfo.spectator_delay * 1000)
+    : null;
+
+  // Periodic snapshot to Supabase (every 60s)
+  const snapshotInterval = setInterval(async () => {
+    try {
+      const update = Y.encodeStateAsUpdate(yDoc);
+      // Upsert snapshot
+      const { error } = await supabase.from('room_snapshots').upsert({
+        room_id: roomInfo.id,
+        ydoc_state: Buffer.from(update),
+        created_at: new Date().toISOString(),
+      });
+
+      if (error) {
+        logger.warn('Failed to persist Yjs snapshot', { error: error.message, room_id: roomInfo.id });
+      }
+    } catch (err) {
+      logger.error('Snapshot persistence error', { error: (err as Error).message });
+    }
+  }, 60_000);
+
+  // Subscribe to updates to feed the spectator delay buffer
+  yDoc.on('update', (update: Uint8Array) => {
+    if (spectatorDelay) {
+      spectatorDelay.addUpdate(update);
+    }
+  });
+
+  state = { info: roomInfo, yDoc, spectatorDelay, snapshotInterval };
+  roomStates.set(roomNanoid, state);
+
+  logger.info('Created new Yjs room doc', { room: roomNanoid });
+  return yDoc;
+}
+
+/**
+ * Handle a WebSocket connection for Yjs sync.
+ */
+export function handleYjsConnection(
+  ws: WebSocket,
+  req: IncomingMessage,
+  roomNanoid: string,
+  token?: string,
+  _anonymous?: boolean,
+): void {
+  // Validate asynchronously, then set up Yjs connection
+  validateRoomAccess(roomNanoid, token).then((result) => {
+    if ('error' in result) {
+      logger.warn('WS connection rejected', { room: roomNanoid, reason: result.error });
+      ws.close(result.code, result.error);
+      return;
+    }
+
+    const { room, user } = result;
+    const yDoc = getOrCreateRoomDoc(roomNanoid, room);
+
+    // Attach user info for awareness
+    const awarenessUserInfo = {
+      name: user.username,
+      color: user.color,
+      avatar_url: user.avatarUrl,
+      is_owner: user.isOwner,
+      is_spectator: user.isSpectator,
+      user_id: user.dbUserId,
+    };
+
+    // Determine which document this connection uses
+    let connectDoc: Y.Doc;
+
+    if (user.isSpectator && room.spectator_delay > 0) {
+      // Spectators with delay get the delayed document
+      const state = roomStates.get(roomNanoid);
+      connectDoc = state?.spectatorDelay?.getDelayedDoc() ?? yDoc;
+    } else {
+      // Collaborators/owners get the live document
+      connectDoc = yDoc;
+    }
+
+    // Register the doc in y-websocket's docs map
+    yDocs.set(roomNanoid, connectDoc);
+
+    // Store user info on the request for setupWSConnection to use
+    (req as Record<string, unknown>)._kodepadUser = awarenessUserInfo;
+
+    // Override awareness broadcast to include user info
+    const originalSetup = setupWSConnection;
+    const conn = ws as unknown as Parameters<typeof setupWSConnection>[0];
+
+    // setupWSConnection handles everything: relay, awareness, ping/pong
+    originalSetup(conn, req, { gc: true });
+
+    // Note: setupWSConnection reads awareness from the connection and broadcasts it.
+    // Our awareness state gets set client-side. The server relays it to other clients.
+
+    logger.debug('WS connection established', {
+      room: roomNanoid,
+      user: user.username,
+      isSpectator: user.isSpectator,
+      hasDelay: !!user.isSpectator && room.spectator_delay > 0,
+    });
+  }).catch((err) => {
+    logger.error('WS connection handler error', { error: (err as Error).message });
+    ws.close(5000, 'Internal error');
+  });
+}
+
+/**
+ * Clean up room state when a room is closed.
+ */
+export function cleanupRoom(roomNanoid: string): void {
+  const state = roomStates.get(roomNanoid);
+  if (!state) return;
+
+  if (state.snapshotInterval) {
+    clearInterval(state.snapshotInterval);
+  }
+
+  // Persist final snapshot
+  try {
+    const update = Y.encodeStateAsUpdate(state.yDoc);
+    supabase.from('room_snapshots').upsert({
+      room_id: state.info.id,
+      ydoc_state: Buffer.from(update),
+      created_at: new Date().toISOString(),
+    }).then(({ error }) => {
+      if (error) logger.warn('Failed to persist final snapshot', { error: error.message });
+    });
+  } catch (err) {
+    logger.error('Final snapshot error', { error: (err as Error).message });
+  }
+
+  state.yDoc.destroy();
+  yDocs.delete(roomNanoid);
+  roomStates.delete(roomNanoid);
+
+  logger.info('Cleaned up room state', { room: roomNanoid });
+}
+
+// Export for testing / external cleanup
+export { roomStates, validateRoomAccess };

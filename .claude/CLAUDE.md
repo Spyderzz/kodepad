@@ -28,6 +28,14 @@ Phase 0 — Pre-Phase 1. Ready for Phase 1 discussion.
 | 3 | Community & Recording | ○ Pending |
 | 4 | Premium Features | ○ Pending |
 
+## Effort Level
+
+This project uses **ultracode** effort level by default:
+- Reasoning effort: `xhigh`
+- Dynamic workflow orchestration for substantive tasks
+- Adversarial verification, parallel exploration, loop-until-dry patterns
+- Token cost is not a constraint — prioritize correctness and thoroughness
+
 ## GSD Workflow
 
 This project uses GSD (Guided Software Development) workflow. Key commands:

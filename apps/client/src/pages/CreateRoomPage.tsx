@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '@clerk/clerk-react';
 import type { RoomType } from '@kodepad/shared';
+import { apiPost } from '../services/api';
 
 const ROOM_TYPES: Array<{ type: RoomType; label: string; description: string; disabled?: boolean }> = [
   { type: 'public', label: 'Public', description: 'Anyone can discover and join' },
@@ -12,8 +13,16 @@ const ROOM_TYPES: Array<{ type: RoomType; label: string; description: string; di
 ];
 
 const LANGUAGES = [
-  'javascript', 'typescript', 'python', 'cpp', 'java',
-  'go', 'rust', 'ruby', 'php', 'csharp',
+  { value: 'python', label: 'Python' },
+  { value: 'javascript', label: 'JavaScript' },
+  { value: 'typescript', label: 'TypeScript' },
+  { value: 'cpp', label: 'C++' },
+  { value: 'java', label: 'Java' },
+  { value: 'go', label: 'Go' },
+  { value: 'rust', label: 'Rust' },
+  { value: 'ruby', label: 'Ruby' },
+  { value: 'php', label: 'PHP' },
+  { value: 'csharp', label: 'C#' },
 ];
 
 export default function CreateRoomPage() {
@@ -22,7 +31,7 @@ export default function CreateRoomPage() {
   const [title, setTitle] = useState('');
   const [roomType, setRoomType] = useState<RoomType>('public');
   const [description, setDescription] = useState('');
-  const [language, setLanguage] = useState('javascript');
+  const [language, setLanguage] = useState('python');
   const [tags, setTags] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -41,29 +50,20 @@ export default function CreateRoomPage() {
     setError(null);
 
     try {
-      const res = await fetch('/api/v1/rooms', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          title: title.trim(),
-          room_type: roomType,
-          description: description.trim() || undefined,
-          language,
-          tags: tags
-            .split(',')
-            .map((t) => t.trim())
-            .filter(Boolean),
-        }),
+      const data = await apiPost('/rooms', {
+        title: title.trim(),
+        room_type: roomType,
+        description: description.trim() || undefined,
+        language,
+        tags: tags
+          .split(',')
+          .map((t) => t.trim())
+          .filter(Boolean),
       });
 
-      const body = await res.json();
-      if (body.success) {
-        navigate(`/room/${body.data.nanoid}`);
-      } else {
-        setError(body.error?.message ?? 'Failed to create room');
-      }
-    } catch {
-      setError('Could not connect to server');
+      navigate(`/room/${data.nanoid}`);
+    } catch (err) {
+      setError((err as Error).message ?? 'Failed to create room');
     } finally {
       setSubmitting(false);
     }
@@ -141,8 +141,8 @@ export default function CreateRoomPage() {
               className="w-full rounded-lg border border-surface-700 bg-surface-900 px-3 py-2 text-white focus:border-brand-500 focus:outline-none transition-colors"
             >
               {LANGUAGES.map((lang) => (
-                <option key={lang} value={lang}>
-                  {lang.charAt(0).toUpperCase() + lang.slice(1)}
+                <option key={lang.value} value={lang.value}>
+                  {lang.label}
                 </option>
               ))}
             </select>

@@ -13,7 +13,7 @@ interface RequestOptions extends RequestInit {
  * Get the current Clerk session token from the global Clerk object.
  * Clerk React SDK stores it on `window.Clerk.session`.
  */
-async function getSessionToken(): Promise<string | null> {
+export async function getSessionToken(): Promise<string | null> {
   try {
     const clerk = (window as unknown as Record<string, unknown>).Clerk as
       | { session?: { getToken: (options?: { template?: string }) => Promise<string | null> } }

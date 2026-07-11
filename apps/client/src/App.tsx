@@ -6,6 +6,7 @@ import RoomPage from './pages/RoomPage.tsx';
 import ProfilePage from './pages/ProfilePage.tsx';
 import SignInPage from './pages/SignInPage.tsx';
 import SignUpPage from './pages/SignUpPage.tsx';
+import InvitePage from './pages/InvitePage.tsx';
 import NotFoundPage from './pages/NotFoundPage.tsx';
 
 function AppShell({ children }: { children: React.ReactNode }) {
@@ -84,6 +85,7 @@ export default function App() {
           <Route path="/" element={<HomePage />} />
           <Route path="/create" element={<CreateRoomPage />} />
           <Route path="/room/:nanoid" element={<RoomPage />} />
+          <Route path="/join/:code" element={<InvitePage />} />
           <Route path="/profile" element={<ProfilePage />} />
           <Route path="/sign-in" element={<SignInPage />} />
           <Route path="/sign-up" element={<SignUpPage />} />

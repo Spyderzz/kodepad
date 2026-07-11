@@ -1,5 +1,53 @@
 @import "tailwindcss";
 
+/* ─── Line-Range Lock Styles ────────────────────────────── */
+
+.line-lock-shade {
+  background-color: rgba(239, 68, 68, 0.06);
+  border-left: 3px solid rgba(239, 68, 68, 0.5);
+}
+
+.lock-hard-gutter {
+  background: rgba(239, 68, 68, 0.7);
+  width: 4px !important;
+  margin-left: 2px;
+  border-radius: 2px;
+}
+
+.lock-soft-gutter {
+  background: rgba(239, 68, 68, 0.4);
+  width: 3px !important;
+  margin-left: 3px;
+  border-radius: 2px;
+}
+
+/* ─── Remote Cursor Styles ──────────────────────────── */
+
+.remote-cursor-label {
+  position: absolute;
+  top: -1.4em;
+  left: 0;
+  font-size: 11px;
+  padding: 1px 4px;
+  border-radius: 2px;
+  white-space: nowrap;
+  color: #fff;
+  pointer-events: none;
+  z-index: 100;
+  line-height: 1.4;
+}
+
+/* Remote cursor decorations are injected dynamically by Monaco */
+[class^="remote-cursor-"],
+[class*=" remote-cursor-"] {
+  width: 2px !important;
+}
+
+[class^="remote-selection-"],
+[class*=" remote-selection-"] {
+  opacity: 0.3;
+}
+
 /* ─── Kodepad Design Tokens ─────────────────────────────── */
 
 @theme {

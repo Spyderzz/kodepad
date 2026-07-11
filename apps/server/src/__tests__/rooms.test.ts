@@ -1,0 +1,430 @@
+import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest';
+import request from 'supertest';
+import express from 'express';
+
+// ─── Mocks — vi.hoisted runs before vi.mock factories ───
+
+const { mockSupabase } = vi.hoisted(() => ({
+  mockSupabase: { from: vi.fn() },
+}));
+
+vi.mock('../services/supabase.js', () => ({
+  supabase: mockSupabase,
+}));
+
+vi.mock('../services/clerk.js', () => ({
+  verifyToken: vi.fn().mockResolvedValue({ sub: 'clerk_user1', email: 'test@test.com' }),
+}));
+
+vi.mock('../lib/config.js', () => ({
+  config: {
+    port: 3001,
+    node_env: 'test',
+    client_origin: 'http://localhost:5173',
+    clerk: { secret_key: 'test', publishable_key: 'test', webhook_secret: 'test' },
+    supabase: { url: 'https://test.supabase.co', anon_key: 'test', service_role_key: 'test' },
+    redis: { url: 'redis://localhost:6379' },
+    judge0: { url: 'http://localhost:2358', auth_token: 'test', rate_limit_per_min: 10, timeout: 30000 },
+    groq: { api_key: 'test', model: 'test', rate_limit_per_min: 20 },
+  },
+}));
+
+// ─── Test App Setup ───────────────────────────────────────────
+
+let app: express.Express;
+
+beforeAll(async () => {
+  app = express();
+  app.use(express.json());
+  app.use(express.urlencoded({ extended: true }));
+
+  const { clerkAuth } = await import('../middleware/auth.js');
+  app.use('/api/v1', clerkAuth);
+
+  const { default: apiRoutes } = await import('../routes/index.js');
+  app.use('/api/v1', apiRoutes);
+});
+
+beforeEach(() => {
+  vi.clearAllMocks();
+});
+
+// ─── Sample Data ──────────────────────────────────────────────
+
+const mockRoom = {
+  id: 'r1',
+  nanoid: 'abc123def456',
+  title: 'Test Room',
+  description: 'A test room',
+  room_type: 'public' as const,
+  language: 'python',
+  tags: ['test'],
+  is_live: true,
+  owner_id: 'u1',
+  spectator_delay: 7,
+  created_at: '2026-01-01T00:00:00.000Z',
+  closed_at: null,
+};
+
+function makeDb(results: Array<unknown>) {
+  let index = 0;
+
+  function next() {
+    const r = results[index++];
+    return Promise.resolve(r ?? { data: null, error: { message: 'unexpected DAW call' } });
+  }
+
+  // All methods return `this` (the chain). The chain has a `.then()` so that
+  // awaiting a non-terminal call (e.g. `await .eq()`) resolves the next result.
+  // Terminal calls (`.single()`, `.maybeSingle()`) consume a result explicitly.
+  // This matches real supabase-js where PostgrestFilterBuilder is thenable.
+  const chain = {
+    select: vi.fn().mockReturnThis(),
+    insert: vi.fn().mockReturnThis(),
+    update: vi.fn().mockReturnThis(),
+    delete: vi.fn().mockReturnThis(),
+    eq: vi.fn().mockReturnThis(),
+    neq: vi.fn().mockReturnThis(),
+    is: vi.fn().mockReturnThis(),
+    or: vi.fn().mockReturnThis(),
+    order: vi.fn().mockReturnThis(),
+    limit: vi.fn().mockReturnThis(),
+    range: vi.fn().mockReturnThis(),
+    single: vi.fn(() => next()),
+    maybeSingle: vi.fn(() => next()),
+    then: (resolve: (v: unknown) => unknown) => resolve(next()),
+  };
+
+  mockSupabase.from.mockReturnValue(chain);
+}
+
+// ─── Tests ────────────────────────────────────────────────────
+
+describe('Room System — HTTP Integration', () => {
+  describe('Room CRUD', () => {
+    it('POST /api/v1/rooms — creates room and auto-adds owner', async () => {
+      makeDb([
+        { data: { id: 'u1' }, error: null },
+        { data: { ...mockRoom, nanoid: 'new123' }, error: null },
+        { data: null, error: null },
+      ]);
+
+      const res = await request(app)
+        .post('/api/v1/rooms')
+        .set('Authorization', 'Bearer test_token')
+        .send({ title: 'New Room', room_type: 'public', language: 'python' });
+
+      expect(res.status).toBe(201);
+      expect(res.body.success).toBe(true);
+      expect(res.body.data).toHaveProperty('nanoid');
+    });
+
+    it('POST /api/v1/rooms — rejects missing title', async () => {
+      makeDb([{ data: { id: 'u1' }, error: null }]);
+
+      const res = await request(app)
+        .post('/api/v1/rooms')
+        .set('Authorization', 'Bearer test_token')
+        .send({ room_type: 'public' });
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe('VALIDATION');
+    });
+
+    it('GET /api/v1/rooms — lists public live rooms', async () => {
+      makeDb([{ data: [{ ...mockRoom, room_members: [{ count: 1 }] }], error: null }]);
+
+      const res = await request(app).get('/api/v1/rooms');
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(Array.isArray(res.body.data)).toBe(true);
+    });
+
+    it('GET /api/v1/rooms/:nanoid — returns room with members', async () => {
+      makeDb([
+        { data: mockRoom, error: null },
+        { data: [{ id: 'm1', room_id: 'r1', user_id: 'u1', role: 'owner', joined_at: '2026-01-01T00:00:00.000Z', users: { id: 'u1', username: 'test', display_name: 'Test User', avatar_url: null } }], error: null },
+      ]);
+
+      const res = await request(app).get('/api/v1/rooms/abc123def456');
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.data.nanoid).toBe('abc123def456');
+      expect(res.body.data.member_count).toBe(1);
+    });
+
+    it('GET /api/v1/rooms/nonexistent — 404', async () => {
+      makeDb([{ data: null, error: null }]);
+
+      const res = await request(app).get('/api/v1/rooms/nonexistent');
+      expect(res.status).toBe(404);
+      expect(res.body.error.code).toBe('NOT_FOUND');
+    });
+
+    it('PATCH /api/v1/rooms/:nanoid — owner can update', async () => {
+      makeDb([
+        { data: mockRoom, error: null },
+        { data: { id: 'u1' }, error: null },
+        { data: { role: 'owner' }, error: null },
+        { data: { ...mockRoom, title: 'Updated' }, error: null },
+      ]);
+
+      const res = await request(app)
+        .patch('/api/v1/rooms/abc123def456')
+        .set('Authorization', 'Bearer test_token')
+        .send({ title: 'Updated' });
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+    });
+
+    it('DELETE /api/v1/rooms/:nanoid — soft-deletes', async () => {
+      makeDb([
+        { data: mockRoom, error: null },
+        { data: { id: 'u1' }, error: null },
+        { data: { role: 'owner' }, error: null },
+        { data: null, error: null },
+      ]);
+
+      const res = await request(app)
+        .delete('/api/v1/rooms/abc123def456')
+        .set('Authorization', 'Bearer test_token');
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+    });
+  });
+
+  describe('Room Join/Leave', () => {
+    it('POST :nanoid/join — anonymous public room', async () => {
+      makeDb([{ data: mockRoom, error: null }]);
+
+      const res = await request(app).post('/api/v1/rooms/abc123def456/join');
+      expect(res.status).toBe(200);
+      expect(res.body.data.anonymous).toBe(true);
+    });
+
+    it('POST :nanoid/join — private room requires invite', async () => {
+      makeDb([{ data: { ...mockRoom, room_type: 'private' }, error: null }]);
+
+      const res = await request(app).post('/api/v1/rooms/abc123def456/join');
+      expect(res.status).toBe(403);
+      expect(res.body.error.code).toBe('INVITE_REQUIRED');
+    });
+
+    it('POST :nanoid/join — rejects banned users', async () => {
+      makeDb([
+        { data: mockRoom, error: null },
+        { data: { id: 'u_banned' }, error: null },
+        { data: { role: 'banned' }, error: null },
+      ]);
+
+      const res = await request(app)
+        .post('/api/v1/rooms/abc123def456/join')
+        .set('Authorization', 'Bearer test_token');
+
+      expect(res.status).toBe(403);
+      expect(res.body.error.code).toBe('BANNED');
+    });
+
+    it('POST :nanoid/leave — removes member', async () => {
+      makeDb([
+        { data: { id: 'u1' }, error: null },
+        { data: mockRoom, error: null },
+        { data: null, error: null },
+      ]);
+
+      const res = await request(app)
+        .post('/api/v1/rooms/abc123def456/leave')
+        .set('Authorization', 'Bearer test_token');
+
+      expect(res.status).toBe(200);
+      expect(res.body.data.message).toBe('Left room');
+    });
+  });
+
+  describe('Role & Ban Management', () => {
+    it('PATCH members/:userId — changes role', async () => {
+      makeDb([
+        { data: mockRoom, error: null },
+        { data: { id: 'u1' }, error: null },
+        { data: { role: 'owner' }, error: null },
+        { data: null, error: null },
+      ]);
+
+      const res = await request(app)
+        .patch('/api/v1/rooms/abc123def456/members/u2')
+        .set('Authorization', 'Bearer test_token')
+        .send({ role: 'collaborator' });
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+    });
+
+    it('DELETE members/:userId — bans member', async () => {
+      makeDb([
+        { data: mockRoom, error: null },
+        { data: { id: 'u1' }, error: null },
+        { data: { role: 'owner' }, error: null },
+        { data: null, error: null },
+      ]);
+
+      const res = await request(app)
+        .delete('/api/v1/rooms/abc123def456/members/u2')
+        .set('Authorization', 'Bearer test_token');
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+    });
+
+    it('DELETE members/:userId — cannot ban owner', async () => {
+      makeDb([
+        { data: mockRoom, error: null },
+        { data: { id: 'u1' }, error: null },
+        { data: { role: 'owner' }, error: null },
+      ]);
+
+      const res = await request(app)
+        .delete('/api/v1/rooms/abc123def456/members/u1')
+        .set('Authorization', 'Bearer test_token');
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe('VALIDATION');
+    });
+  });
+
+  describe('Invites', () => {
+    it('POST :nanoid/invites — creates invite link', async () => {
+      makeDb([
+        { data: mockRoom, error: null },
+        { data: { id: 'u1' }, error: null },
+        { data: { role: 'owner' }, error: null },
+        { data: { id: 'inv1', room_id: 'r1', code: 'abc123', created_by: 'u1', expires_at: new Date(Date.now() + 86400000).toISOString(), max_uses: 5, use_count: 0, revoked: false, created_at: '2026-01-01T00:00:00.000Z' }, error: null },
+      ]);
+
+      const res = await request(app)
+        .post('/api/v1/rooms/abc123def456/invites')
+        .set('Authorization', 'Bearer test_token')
+        .send({ expires_in_days: 7, max_uses: 5 });
+
+      expect(res.status).toBe(201);
+      expect(res.body.success).toBe(true);
+      expect(res.body.data).toHaveProperty('code');
+    });
+
+    it('GET rooms/invites/:code — resolves valid invite', async () => {
+      makeDb([
+        { data: { id: 'inv1', room_id: 'r1', code: 'abc12345', created_by: 'u1', expires_at: new Date(Date.now() + 86400000).toISOString(), max_uses: 5, use_count: 2, revoked: false, created_at: '2026-01-01T00:00:00.000Z', rooms: { title: 'Test Room', nanoid: 'abc123def456' } }, error: null },
+      ]);
+
+      const res = await request(app).get('/api/v1/rooms/invites/abc12345');
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.data.room_title).toBe('Test Room');
+    });
+  });
+
+  describe('Line Locks', () => {
+    it('GET :nanoid/locks — lists locks', async () => {
+      makeDb([
+        { data: mockRoom, error: null },
+        { data: [], error: null },
+      ]);
+
+      const res = await request(app).get('/api/v1/rooms/abc123def456/locks');
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+    });
+
+    it('POST :nanoid/locks — creates lock', async () => {
+      makeDb([
+        { data: mockRoom, error: null },
+        { data: { id: 'u1' }, error: null },
+        { data: { role: 'owner' }, error: null },
+        { data: [], error: null },
+        { data: { id: 'lk1', room_id: 'r1', user_id: 'u2', start_line: 10, end_line: 20, lock_type: 'hard', created_at: '2026-01-01T00:00:00.000Z' }, error: null },
+      ]);
+
+      const res = await request(app)
+        .post('/api/v1/rooms/abc123def456/locks')
+        .set('Authorization', 'Bearer test_token')
+        .send({ start_line: 10, end_line: 20, lock_type: 'hard', user_id: 'u2' });
+
+      expect(res.status).toBe(201);
+      expect(res.body.success).toBe(true);
+    });
+
+    it('POST :nanoid/locks — rejects overlapping lock', async () => {
+      makeDb([
+        { data: mockRoom, error: null },
+        { data: { id: 'u1' }, error: null },
+        { data: { role: 'owner' }, error: null },
+        { data: [{ id: 'lk1', start_line: 10, end_line: 20 }], error: null },
+      ]);
+
+      const res = await request(app)
+        .post('/api/v1/rooms/abc123def456/locks')
+        .set('Authorization', 'Bearer test_token')
+        .send({ start_line: 15, end_line: 25, lock_type: 'hard' });
+
+      expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe('LOCK_OVERLAP');
+    });
+
+    it('DELETE :nanoid/locks/:lockId — removes lock', async () => {
+      makeDb([
+        { data: mockRoom, error: null },
+        { data: { id: 'u1' }, error: null },
+        { data: { role: 'owner' }, error: null },
+        { data: null, error: null },
+      ]);
+
+      const res = await request(app)
+        .delete('/api/v1/rooms/abc123def456/locks/lk1')
+        .set('Authorization', 'Bearer test_token');
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+    });
+  });
+
+  describe('Chat Messages', () => {
+    it('GET :nanoid/messages — returns chat history', async () => {
+      makeDb([
+        { data: mockRoom, error: null },
+        { data: [{ id: 'msg1', room_id: 'r1', content: 'Hello', created_at: '2026-01-01T00:00:01Z', user_id: 'u1', users: { id: 'u1', username: 'test', display_name: 'Test', avatar_url: null }, message_reactions: [] }], error: null },
+      ]);
+
+      const res = await request(app).get('/api/v1/rooms/abc123def456/messages');
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(Array.isArray(res.body.data)).toBe(true);
+    });
+  });
+
+  describe('Auth Enforcement', () => {
+    it('POST /api/v1/rooms — 401 without auth', async () => {
+      const res = await request(app).post('/api/v1/rooms').send({ title: 'Test' });
+      expect(res.status).toBe(401);
+    });
+
+    it('PATCH /:nanoid — 403 for non-owner', async () => {
+      const { verifyToken } = await import('../services/clerk.js');
+      (vi.mocked(verifyToken)).mockResolvedValueOnce({ sub: 'clerk_other', email: 'other@test.com' });
+
+      makeDb([
+        { data: mockRoom, error: null },
+        { data: { id: 'u_other' }, error: null },
+        { data: { role: 'spectator' }, error: null },
+      ]);
+
+      const res = await request(app)
+        .patch('/api/v1/rooms/abc123def456')
+        .set('Authorization', 'Bearer test_token')
+        .send({ title: 'Hacked Title' });
+
+      expect(res.status).toBe(403);
+      expect(res.body.error.code).toBe('FORBIDDEN');
+    });
+  });
+});

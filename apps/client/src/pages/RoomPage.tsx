@@ -1,7 +1,17 @@
-import { useState } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { useAuth } from '@clerk/clerk-react';
 import type { SpectatorState } from '@kodepad/shared';
+import { useYjs } from '../hooks/useYjs';
+import { useAwareness } from '../hooks/useAwareness';
+import MonacoEditor from '../components/editor/MonacoEditor';
+import { LanguageSelector } from '../components/execution/LanguageSelector';
+import { RunButton } from '../components/execution/RunButton';
+import { ExecutionPanel } from '../components/execution/ExecutionPanel';
+import { ChatPanel } from '../components/chat/ChatPanel';
+import { executeCode } from '../services/execute';
+import type { SupportedLanguage } from '@kodepad/shared';
+import { SUPPORTED_LANGUAGES } from '@kodepad/shared';
 
 // ─── Loading State ─────────────────────────────────────────
 
@@ -51,7 +61,7 @@ function DelayIndicator({ state }: { state: SpectatorState }) {
   );
 }
 
-// ─── Sign-Up CTA Badge (for anonymous spectators) ────────
+// ─── Sign-Up CTA Badge ────────────────────────────────────
 
 function SignUpCtaBadge() {
   return (
@@ -61,6 +71,20 @@ function SignUpCtaBadge() {
     >
       Sign up to edit
     </Link>
+  );
+}
+
+// ─── Remote User Cursor Label ─────────────────────────────
+
+function RemoteUserBadge({ user }: { user: { name: string; color: string } }) {
+  return (
+    <span
+      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs text-white"
+      style={{ backgroundColor: user.color }}
+    >
+      <span className="h-1.5 w-1.5 rounded-full bg-white/70" />
+      {user.name}
+    </span>
   );
 }
 
@@ -79,12 +103,91 @@ export default function RoomPage() {
     total_delay_ms: 7000,
   });
 
-  // Loading State
+  // ── Yjs Integration ──────────────────────────────────────
+
+  const {
+    doc,
+    provider,
+    ytext,
+    awareness,
+    isConnected: yjsConnected,
+    isSynced: yjsSynced,
+  } = useYjs({ nanoid: nanoid ?? '' });
+
+  const { remoteUsers } = useAwareness(awareness);
+
+  // ── Execution State ───────────────────────────────────────
+
+  const [language, setLanguage] = useState<SupportedLanguage>('python');
+  const [code, setCode] = useState('');
+  const [isRunning, setIsRunning] = useState(false);
+  const [execResult, setExecResult] = useState<{
+    stdout: string;
+    stderr: string;
+    exit_code: number;
+    time: string;
+    memory: string;
+    status: string;
+  } | null>(null);
+  const [execError, setExecError] = useState<string | null>(null);
+
+  // Get code from Yjs doc or use local state
+  const currentCode = ytext?.toString() ?? code;
+
+  const handleRun = useCallback(async () => {
+    if (isRunning) return;
+    setIsRunning(true);
+    setExecError(null);
+    setExecResult(null);
+
+    try {
+      const result = await executeCode(language, currentCode);
+      setExecResult(result);
+    } catch (err) {
+      setExecError((err as Error).message || 'Execution failed');
+    } finally {
+      setIsRunning(false);
+    }
+  }, [language, currentCode, isRunning]);
+
+  // ── Keyboard shortcut: Ctrl+Enter to run ─────────────────
+
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        handleRun();
+      }
+    };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, [handleRun]);
+
+  // Filename extension based on language
+  const getFilename = (lang: SupportedLanguage): string => {
+    const extMap: Record<string, string> = {
+      python: 'main.py',
+      cpp: 'main.cpp',
+      java: 'Main.java',
+      javascript: 'main.js',
+      typescript: 'main.ts',
+      go: 'main.go',
+      rust: 'main.rs',
+      ruby: 'main.rb',
+      php: 'main.php',
+      csharp: 'main.cs',
+    };
+    return extMap[lang] ?? 'main.txt';
+  };
+
+  // ── Loading State ────────────────────────────────────────
+
   if (loading) {
     return <RoomPageSkeleton />;
   }
 
-  // Error State
+  // ── Error State ──────────────────────────────────────────
+
   if (error) {
     return (
       <div className="flex h-full items-center justify-center">
@@ -102,7 +205,8 @@ export default function RoomPage() {
     );
   }
 
-  // Empty/Edge: no nanoid
+  // ── Empty/Edge: no nanoid ────────────────────────────────
+
   if (!nanoid) {
     return (
       <div className="flex h-full items-center justify-center">
@@ -119,19 +223,49 @@ export default function RoomPage() {
   return (
     <div className="flex h-full flex-col">
       {/* Top Bar */}
-      <div className="flex h-10 items-center justify-between border-b border-surface-800 bg-surface-900 px-3">
+      <div className="flex h-12 items-center justify-between border-b border-surface-800 bg-surface-900 px-3">
         <div className="flex items-center gap-3">
           <span className="text-sm font-medium text-white">room: {nanoid.slice(0, 8)}</span>
-          <span className="text-xs text-surface-500">javascript</span>
+
+          {/* Language Selector */}
+          <LanguageSelector
+            value={language}
+            onChange={setLanguage}
+            disabled={isRunning}
+          />
         </div>
+
         <div className="flex items-center gap-2">
-          {/* Anonymous sign-up CTA (persistent subtle badge) */}
+          {/* Anonymous sign-up CTA */}
           {isLoaded && !isSignedIn && <SignUpCtaBadge />}
 
           {isSpectator && <DelayIndicator state={spectatorState} />}
-          <button className="rounded bg-brand-600 px-3 py-1 text-xs font-medium text-white hover:bg-brand-500 transition-colors">
-            Run ▶
-          </button>
+
+          {/* Remote users */}
+          {remoteUsers.length > 0 && (
+            <div className="hidden items-center gap-1 md:flex">
+              <span className="mr-1 text-xs text-surface-500">{remoteUsers.length}</span>
+              {remoteUsers.slice(0, 3).map((u) => (
+                <div
+                  key={u.id}
+                  className="h-5 w-5 rounded-full"
+                  style={{ backgroundColor: u.color }}
+                  title={u.name}
+                />
+              ))}
+            </div>
+          )}
+
+          {/* Run Button */}
+          <RunButton onRun={handleRun} isRunning={isRunning} />
+
+          {/* Yjs connection status */}
+          <div
+            className={`h-2 w-2 rounded-full ${
+              yjsConnected ? 'bg-green-500' : yjsSynced ? 'bg-amber-500' : 'bg-red-500'
+            }`}
+            title={yjsConnected ? 'Connected' : yjsSynced ? 'Syncing...' : 'Disconnected'}
+          />
         </div>
       </div>
 
@@ -139,42 +273,42 @@ export default function RoomPage() {
       <div className="flex flex-1 overflow-hidden">
         {/* Editor Area */}
         <div className="flex flex-1 flex-col">
-          {/* Filename Tab */}
-          <div className="flex h-9 items-center border-b border-surface-800 bg-surface-900 px-3">
-            <span className="text-xs text-surface-400">main.js</span>
+          {/* Filename Tab + Remote Users */}
+          <div className="flex h-9 items-center justify-between border-b border-surface-800 bg-surface-900 px-3">
+            <span className="text-xs text-surface-400">{getFilename(language)}</span>
+            <div className="flex items-center gap-1">
+              {remoteUsers.map((u) => (
+                <RemoteUserBadge key={u.id} user={{ name: u.name, color: u.color }} />
+              ))}
+            </div>
           </div>
-          {/* Monaco Editor will mount here */}
-          <div className="flex-1 bg-surface-950" />
+
+          {/* Monaco Editor with Yjs */}
+          <MonacoEditor
+            yDoc={doc}
+            provider={provider}
+            language={language}
+            readOnly={isSpectator}
+            locks={[]} // TODO: fetch locks from room API
+            remoteUsers={remoteUsers}
+            filename={getFilename(language)}
+            onCodeChange={setCode}
+          />
         </div>
 
         {/* Right Sidebar — Chat */}
         <div className="flex w-80 flex-col border-l border-surface-800">
-          <div className="flex h-9 items-center border-b border-surface-800 px-3">
-            <span className="text-xs font-medium text-surface-400">Chat</span>
-          </div>
-          <div className="flex-1 overflow-y-auto p-3">
-            <p className="text-center text-xs text-surface-600">— No messages yet —</p>
-          </div>
-          <div className="border-t border-surface-800 p-2">
-            <input
-              type="text"
-              placeholder={isSignedIn ? 'Send a message...' : 'Sign in to chat'}
-              disabled={!isSignedIn}
-              className="w-full rounded bg-surface-800 px-2.5 py-1.5 text-xs text-white placeholder-surface-500 outline-none disabled:opacity-50"
-            />
-          </div>
+          <ChatPanel nanoid={nanoid} />
         </div>
       </div>
 
       {/* Bottom Panel — Execution Output */}
-      <div className="h-32 border-t border-surface-800 bg-surface-950">
-        <div className="flex h-7 items-center border-b border-surface-800 px-3">
-          <span className="text-xs text-surface-500">Output</span>
-        </div>
-        <div className="p-3 font-mono text-xs text-surface-500">
-          Run your code to see output here
-        </div>
-      </div>
+      <ExecutionPanel
+        result={execResult}
+        error={execError}
+        isRunning={isRunning}
+        onRetry={handleRun}
+      />
     </div>
   );
 }

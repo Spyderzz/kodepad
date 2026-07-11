@@ -1,155 +1,1126 @@
 import { Router } from 'express';
+import crypto from 'node:crypto';
 import { requireAuth, optionalAuth } from '../middleware/auth.js';
+import { supabase } from '../services/supabase.js';
+import { logger } from '../lib/logger.js';
+import type { RoomRow } from '../db/schema.js';
 
 const router = Router();
 
-/**
- * POST /api/v1/rooms
- * Create a new room.
- */
-router.post('/', requireAuth, (req, res) => {
-  // TODO: Validate + create room in Supabase
-  res.json({
-    success: true,
-    data: { message: 'Room creation endpoint — not yet implemented' },
-  });
-});
+// ─── Helpers ───────────────────────────────────────────────────
 
 /**
- * GET /api/v1/rooms
- * List public rooms.
+ * Generate a URL-safe short ID from crypto.randomUUID().
+ * 12 chars by default (72 bits of entropy) — sufficient for room nanoids.
+ * 8 chars for invite codes.
  */
-router.get('/', optionalAuth, (req, res) => {
-  // TODO: Query Supabase for public/live rooms
-  res.json({
-    success: true,
-    data: [],
-  });
-});
+function generateNanoid(length: number = 12): string {
+  return crypto.randomUUID().replace(/-/g, '').slice(0, length);
+}
 
 /**
- * GET /api/v1/rooms/:nanoid
- * Get room details by nanoid.
+ * Return the authenticated user's Clerk sub (userId) or null.
  */
-router.get('/:nanoid', optionalAuth, (req, res) => {
-  // TODO: Fetch room by nanoid from Supabase
-  res.json({
-    success: true,
-    data: { message: `Room ${req.params.nanoid} — not yet implemented` },
-  });
-});
+function getUserId(req: Record<string, unknown>): string | null {
+  const user = req.user as { sub: string } | undefined;
+  return user?.sub ?? null;
+}
 
 /**
- * PATCH /api/v1/rooms/:nanoid
- * Update room settings (owner only).
+ * Return the authenticated user's Clerk sub; throw a structured 401 if absent.
  */
-router.patch('/:nanoid', requireAuth, (req, res) => {
-  // TODO: Validate ownership + update
-  res.json({
-    success: true,
-    data: { message: `Room ${req.params.nanoid} update — not yet implemented` },
-  });
-});
+function requireUserId(req: Record<string, unknown>): string {
+  const userId = getUserId(req);
+  if (!userId) {
+    throw Object.assign(new Error('Authentication required'), {
+      statusCode: 401,
+      code: 'UNAUTHORIZED',
+    });
+  }
+  return userId;
+}
 
 /**
- * DELETE /api/v1/rooms/:nanoid
- * Soft-delete a room (owner only).
+ * Look up the Supabase `users.id` for a given Clerk sub.
+ * Returns null if the user hasn't been synced yet.
  */
-router.delete('/:nanoid', requireAuth, (req, res) => {
-  // TODO: Validate ownership + soft-delete
-  res.json({
-    success: true,
-    data: { message: `Room ${req.params.nanoid} deletion — not yet implemented` },
-  });
-});
+async function resolveDbUserId(clerkId: string): Promise<string | null> {
+  const { data } = await supabase
+    .from('users')
+    .select('id')
+    .eq('clerk_id', clerkId)
+    .single();
+  return data?.id ?? null;
+}
 
 /**
- * POST /api/v1/rooms/:nanoid/close
- * Close a room and save final snapshot (owner only).
+ * Fetch a room row by nanoid.  Returns null when not found.
  */
-router.post('/:nanoid/close', requireAuth, (req, res) => {
-  // TODO: Validate ownership + save Yjs snapshot + close
-  res.json({
-    success: true,
-    data: { message: `Room ${req.params.nanoid} close — not yet implemented` },
-  });
-});
+async function findRoomByNanoid(nanoid: string): Promise<RoomRow | null> {
+  const { data } = await supabase
+    .from('rooms')
+    .select('*')
+    .eq('nanoid', nanoid)
+    .maybeSingle();
+  return data;
+}
 
 /**
- * POST /api/v1/rooms/:nanoid/join
- * Join a room.
+ * Get the role of `dbUserId` inside `roomId`.
  */
-router.post('/:nanoid/join', optionalAuth, (req, res) => {
-  // TODO: Validate room exists, check bans, handle invites for private rooms
-  res.json({
-    success: true,
-    data: { message: `Join room ${req.params.nanoid} — not yet implemented` },
-  });
-});
+async function getMemberRole(roomId: string, dbUserId: string): Promise<string | null> {
+  const { data } = await supabase
+    .from('room_members')
+    .select('role')
+    .eq('room_id', roomId)
+    .eq('user_id', dbUserId)
+    .maybeSingle();
+  return data?.role ?? null;
+}
 
 /**
- * POST /api/v1/rooms/:nanoid/leave
- * Leave a room.
+ * Verify that `clerkId` is the owner of the room identified by `nanoid`.
+ * Returns the room row and the resolved db user id on success.
+ * Throws structured-error objects (caught by the try/catch in each handler).
  */
-router.post('/:nanoid/leave', optionalAuth, (req, res) => {
-  // TODO: Remove user from room_members
-  res.json({
-    success: true,
-    data: { message: `Leave room ${req.params.nanoid} — not yet implemented` },
-  });
+async function verifyOwnership(
+  nanoid: string,
+  clerkId: string,
+): Promise<{ room: RoomRow; dbUserId: string }> {
+  const room = await findRoomByNanoid(nanoid);
+  if (!room) {
+    throw { statusCode: 404, code: 'NOT_FOUND', message: 'Room not found' };
+  }
+
+  const dbUserId = await resolveDbUserId(clerkId);
+  if (!dbUserId) {
+    throw { statusCode: 404, code: 'USER_NOT_FOUND', message: 'User not found in database' };
+  }
+
+  const role = await getMemberRole(room.id, dbUserId);
+  if (role !== 'owner') {
+    throw { statusCode: 403, code: 'FORBIDDEN', message: 'Only the room owner can perform this action' };
+  }
+
+  return { room, dbUserId };
+}
+
+// ─── POST /api/v1/rooms ───────────────────────────────────────
+// Create a new room.
+
+router.post('/', requireAuth, async (req, res, next) => {
+  try {
+    const clerkId = requireUserId(req as unknown as Record<string, unknown>);
+    const dbUserId = await resolveDbUserId(clerkId);
+    if (!dbUserId) {
+      res.status(400).json({
+        success: false,
+        error: { code: 'USER_NOT_SYNCED', message: 'Your account has not been synced. Please sign in again.' },
+      });
+      return;
+    }
+
+    const { title, room_type, description, language, tags } = req.body ?? {};
+
+    if (!title || typeof title !== 'string' || title.trim().length === 0) {
+      res.status(400).json({
+        success: false,
+        error: { code: 'VALIDATION', message: 'Title is required' },
+      });
+      return;
+    }
+
+    const validTypes = ['public', 'private', 'college', 'challenge', 'showcase'];
+    if (room_type && !validTypes.includes(room_type)) {
+      res.status(400).json({
+        success: false,
+        error: { code: 'VALIDATION', message: `Invalid room_type. Must be one of: ${validTypes.join(', ')}` },
+      });
+      return;
+    }
+
+    const nanoid = generateNanoid(12);
+
+    const { data: room, error } = await supabase
+      .from('rooms')
+      .insert({
+        nanoid,
+        title: title.trim(),
+        description: description?.trim() ?? '',
+        room_type: room_type ?? 'public',
+        language: language ?? 'python',
+        tags: Array.isArray(tags) ? tags : [],
+        owner_id: dbUserId,
+        spectator_delay: 0,
+        is_live: true,
+      })
+      .select()
+      .single();
+
+    if (error) {
+      logger.error('Failed to create room', { error: error.message });
+      res.status(500).json({
+        success: false,
+        error: { code: 'CREATE_FAILED', message: 'Failed to create room' },
+      });
+      return;
+    }
+
+    // Auto-insert owner as room_member with role 'owner'
+    const { error: memberError } = await supabase.from('room_members').insert({
+      room_id: room.id,
+      user_id: dbUserId,
+      role: 'owner',
+    });
+
+    if (memberError) {
+      logger.error('Failed to add owner to room_members', { error: memberError.message, room_id: room.id });
+      // Non-fatal — room still exists
+    }
+
+    res.status(201).json({ success: true, data: room });
+  } catch (err: unknown) {
+    const e = err as { statusCode?: number; code?: string; message?: string };
+    if (e.statusCode) {
+      res.status(e.statusCode).json({
+        success: false,
+        error: { code: e.code ?? 'ERROR', message: e.message ?? 'An error occurred' },
+      });
+      return;
+    }
+    next(err);
+  }
 });
 
-/**
- * PATCH /api/v1/rooms/:nanoid/members/:userId
- * Change member role (owner only).
- */
-router.patch('/:nanoid/members/:userId', requireAuth, (req, res) => {
-  // TODO: Validate ownership + update role
-  res.json({
-    success: true,
-    data: { message: 'Role change — not yet implemented' },
-  });
+// ─── GET /api/v1/rooms ────────────────────────────────────────
+// List public rooms.
+
+router.get('/', optionalAuth, async (req, res, next) => {
+  try {
+    const { data: rooms, error } = await supabase
+      .from('rooms')
+      .select('*, room_members(count)')
+      .eq('is_live', true)
+      .eq('room_type', 'public')
+      .is('closed_at', null)
+      .order('created_at', { ascending: false })
+      .limit(50);
+
+    if (error) {
+      logger.error('Failed to list rooms', { error: error.message });
+      res.status(500).json({
+        success: false,
+        error: { code: 'QUERY_FAILED', message: 'Failed to list rooms' },
+      });
+      return;
+    }
+
+    const data = (rooms ?? []).map((r: Record<string, unknown>) => ({
+      ...r,
+      member_count: ((r.room_members as Array<{ count: number }>) ?? [])[0]?.count ?? 0,
+      room_members: undefined, // strip the aggregate shape
+    }));
+
+    res.json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
 });
 
-/**
- * DELETE /api/v1/rooms/:nanoid/members/:userId
- * Kick/ban a member (owner only).
- */
-router.delete('/:nanoid/members/:userId', requireAuth, (req, res) => {
-  // TODO: Remove or mark as banned
-  res.json({
-    success: true,
-    data: { message: 'Kick/ban — not yet implemented' },
-  });
+// ─── GET /api/v1/rooms/:nanoid ────────────────────────────────
+// Get room details by nanoid.
+
+router.get('/:nanoid', optionalAuth, async (req, res, next) => {
+  try {
+    const nanoid = req.params.nanoid as string;
+
+    const room = await findRoomByNanoid(nanoid);
+    if (!room) {
+      res.status(404).json({
+        success: false,
+        error: { code: 'NOT_FOUND', message: 'Room not found' },
+      });
+      return;
+    }
+
+    // Fetch members with user info
+    const { data: members, error: membersError } = await supabase
+      .from('room_members')
+      .select(`
+        id, room_id, user_id, role, joined_at,
+        users!inner(id, username, display_name, avatar_url)
+      `)
+      .eq('room_id', room.id);
+
+    if (membersError) {
+      logger.error('Failed to fetch room members', { error: membersError.message, room_id: room.id });
+    }
+
+    const memberCount = members?.length ?? 0;
+
+    res.json({
+      success: true,
+      data: {
+        ...room,
+        member_count: memberCount,
+        members: members ?? [],
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
 });
 
-// ─── Invites ─────────────────────────────────────────────────
+// ─── PATCH /api/v1/rooms/:nanoid ──────────────────────────────
+// Update room settings (owner only).
 
-router.post('/:nanoid/invites', requireAuth, (req, res) => {
-  res.json({ success: true, data: { message: 'Invite creation — not yet implemented' } });
+router.patch('/:nanoid', requireAuth, async (req, res, next) => {
+  try {
+    const clerkId = requireUserId(req as unknown as Record<string, unknown>);
+    const nanoid = req.params.nanoid as string;
+    const { room, dbUserId } = await verifyOwnership(nanoid, clerkId);
+
+    const allowedFields = ['title', 'description', 'language', 'tags', 'is_live', 'room_type', 'spectator_delay'];
+    const updates: Record<string, unknown> = {};
+
+    for (const field of allowedFields) {
+      if (req.body[field] !== undefined) {
+        updates[field] = req.body[field];
+      }
+    }
+
+    // Validate room_type if being updated
+    if (updates.room_type) {
+      const validTypes = ['public', 'private', 'college', 'challenge', 'showcase'];
+      if (!validTypes.includes(updates.room_type as string)) {
+        res.status(400).json({
+          success: false,
+          error: { code: 'VALIDATION', message: 'Invalid room_type' },
+        });
+        return;
+      }
+    }
+
+    if (Object.keys(updates).length === 0) {
+      res.status(400).json({
+        success: false,
+        error: { code: 'NO_FIELDS', message: 'No valid fields to update' },
+      });
+      return;
+    }
+
+    const { data, error } = await supabase
+      .from('rooms')
+      .update(updates)
+      .eq('id', room.id)
+      .select()
+      .single();
+
+    if (error) {
+      logger.error('Failed to update room', { error: error.message, room_id: room.id });
+      res.status(500).json({
+        success: false,
+        error: { code: 'UPDATE_FAILED', message: 'Failed to update room' },
+      });
+      return;
+    }
+
+    res.json({ success: true, data });
+  } catch (err: unknown) {
+    const e = err as { statusCode?: number; code?: string; message?: string };
+    if (e.statusCode) {
+      res.status(e.statusCode).json({
+        success: false,
+        error: { code: e.code ?? 'ERROR', message: e.message ?? 'An error occurred' },
+      });
+      return;
+    }
+    next(err);
+  }
 });
 
-/**
- * GET /api/v1/invites/:code
- * Resolve an invite code.
- */
-router.get('/invites/:code', optionalAuth, (req, res) => {
-  // Note: this route is mounted on a different path pattern
-  res.json({ success: true, data: { message: 'Invite resolution — not yet implemented' } });
+// ─── DELETE /api/v1/rooms/:nanoid ─────────────────────────────
+// Soft-delete a room (owner only).
+
+router.delete('/:nanoid', requireAuth, async (req, res, next) => {
+  try {
+    const clerkId = requireUserId(req as unknown as Record<string, unknown>);
+    const nanoid = req.params.nanoid as string;
+    const { room } = await verifyOwnership(nanoid, clerkId);
+
+    const { error } = await supabase
+      .from('rooms')
+      .update({ closed_at: new Date().toISOString(), is_live: false })
+      .eq('id', room.id);
+
+    if (error) {
+      logger.error('Failed to soft-delete room', { error: error.message, room_id: room.id });
+      res.status(500).json({
+        success: false,
+        error: { code: 'DELETE_FAILED', message: 'Failed to delete room' },
+      });
+      return;
+    }
+
+    res.json({ success: true, data: { message: 'Room deleted' } });
+  } catch (err: unknown) {
+    const e = err as { statusCode?: number; code?: string; message?: string };
+    if (e.statusCode) {
+      res.status(e.statusCode).json({
+        success: false,
+        error: { code: e.code ?? 'ERROR', message: e.message ?? 'An error occurred' },
+      });
+      return;
+    }
+    next(err);
+  }
 });
 
-// ─── Line Locks ──────────────────────────────────────────────
+// ─── POST /api/v1/rooms/:nanoid/close ─────────────────────────
+// Close a room and deactivate it (owner only).
 
-router.get('/:nanoid/locks', optionalAuth, (req, res) => {
-  res.json({ success: true, data: [] });
+router.post('/:nanoid/close', requireAuth, async (req, res, next) => {
+  try {
+    const clerkId = requireUserId(req as unknown as Record<string, unknown>);
+    const nanoid = req.params.nanoid as string;
+    const { room } = await verifyOwnership(nanoid, clerkId);
+
+    const now = new Date().toISOString();
+
+    // TODO: When Yjs persistence is integrated, save a final snapshot before closing.
+    // const snapshot = await captureYjsSnapshot(room.id);
+
+    const { error } = await supabase
+      .from('rooms')
+      .update({ closed_at: now, is_live: false })
+      .eq('id', room.id);
+
+    if (error) {
+      logger.error('Failed to close room', { error: error.message, room_id: room.id });
+      res.status(500).json({
+        success: false,
+        error: { code: 'CLOSE_FAILED', message: 'Failed to close room' },
+      });
+      return;
+    }
+
+    res.json({
+      success: true,
+      data: {
+        message: 'Room closed',
+        closed_at: now,
+        // snapshot_id: snapshot?.id ?? null,  // TODO: include after Yjs integration
+      },
+    });
+  } catch (err: unknown) {
+    const e = err as { statusCode?: number; code?: string; message?: string };
+    if (e.statusCode) {
+      res.status(e.statusCode).json({
+        success: false,
+        error: { code: e.code ?? 'ERROR', message: e.message ?? 'An error occurred' },
+      });
+      return;
+    }
+    next(err);
+  }
 });
 
-router.post('/:nanoid/locks', requireAuth, (req, res) => {
-  res.json({ success: true, data: { message: 'Lock creation — not yet implemented' } });
+// ─── POST /api/v1/rooms/:nanoid/join ──────────────────────────
+// Join a room.
+
+router.post('/:nanoid/join', optionalAuth, async (req, res, next) => {
+  try {
+    const clerkId = getUserId(req as unknown as Record<string, unknown>);
+    const nanoid = req.params.nanoid as string;
+
+    const room = await findRoomByNanoid(nanoid);
+    if (!room) {
+      res.status(404).json({
+        success: false,
+        error: { code: 'NOT_FOUND', message: 'Room not found' },
+      });
+      return;
+    }
+
+    if (!room.is_live) {
+      res.status(400).json({
+        success: false,
+        error: { code: 'ROOM_NOT_LIVE', message: 'This room is no longer live' },
+      });
+      return;
+    }
+
+    if (room.closed_at) {
+      res.status(400).json({
+        success: false,
+        error: { code: 'ROOM_CLOSED', message: 'This room has been closed' },
+      });
+      return;
+    }
+
+    // Resolve db user ID (anonymous users are allowed if room is public)
+    let dbUserId: string | null = null;
+    if (clerkId) {
+      dbUserId = await resolveDbUserId(clerkId);
+    }
+
+    // Check for banned status (only for authenticated users)
+    if (dbUserId && clerkId) {
+      const role = await getMemberRole(room.id, dbUserId);
+      if (role === 'banned') {
+        res.status(403).json({
+          success: false,
+          error: { code: 'BANNED', message: 'You have been banned from this room' },
+        });
+        return;
+      }
+
+      // If already a member in good standing, return the room data
+      if (role && role !== 'banned') {
+        res.json({
+          success: true,
+          data: {
+            ...room,
+            member_count: null, // Omitted on re-join for efficiency
+            already_member: true,
+          },
+        });
+        return;
+      }
+    }
+
+    // For private rooms, validate invite code
+    if (room.room_type === 'private') {
+      const inviteCode = req.query.code as string | undefined;
+
+      if (!inviteCode) {
+        res.status(403).json({
+          success: false,
+          error: { code: 'INVITE_REQUIRED', message: 'An invite code is required to join this private room' },
+        });
+        return;
+      }
+
+      // Validate the invite code
+      const { data: invite, error: inviteError } = await supabase
+        .from('room_invites')
+        .select('*')
+        .eq('code', inviteCode)
+        .eq('room_id', room.id)
+        .maybeSingle();
+
+      if (inviteError || !invite) {
+        res.status(403).json({
+          success: false,
+          error: { code: 'INVALID_INVITE', message: 'Invalid invite code' },
+        });
+        return;
+      }
+
+      if (invite.revoked) {
+        res.status(403).json({
+          success: false,
+          error: { code: 'INVITE_REVOKED', message: 'This invite has been revoked' },
+        });
+        return;
+      }
+
+      if (new Date(invite.expires_at) < new Date()) {
+        res.status(403).json({
+          success: false,
+          error: { code: 'INVITE_EXPIRED', message: 'This invite has expired' },
+        });
+        return;
+      }
+
+      if (invite.max_uses > 0 && invite.use_count >= invite.max_uses) {
+        res.status(403).json({
+          success: false,
+          error: { code: 'INVITE_EXHAUSTED', message: 'This invite has reached its maximum uses' },
+        });
+        return;
+      }
+
+      // Increment use_count
+      await supabase
+        .from('room_invites')
+        .update({ use_count: invite.use_count + 1 })
+        .eq('id', invite.id);
+    }
+
+    // Anonymous spectators — return room info without creating a member record
+    if (!dbUserId) {
+      res.json({
+        success: true,
+        data: {
+          ...room,
+          member_count: null,
+          anonymous: true,
+        },
+      });
+      return;
+    }
+
+    // Insert as spectator
+    const { error: joinError } = await supabase.from('room_members').insert({
+      room_id: room.id,
+      user_id: dbUserId,
+      role: 'spectator',
+    });
+
+    if (joinError) {
+      // Unique constraint violation (race condition) — treat as success
+      if (joinError.code === '23505') {
+        res.json({
+          success: true,
+          data: {
+            ...room,
+            already_member: true,
+          },
+        });
+        return;
+      }
+
+      logger.error('Failed to join room', { error: joinError.message, room_id: room.id });
+      res.status(500).json({
+        success: false,
+        error: { code: 'JOIN_FAILED', message: 'Failed to join room' },
+      });
+      return;
+    }
+
+    res.status(201).json({ success: true, data: room });
+  } catch (err: unknown) {
+    const e = err as { statusCode?: number; code?: string; message?: string };
+    if (e.statusCode) {
+      res.status(e.statusCode).json({
+        success: false,
+        error: { code: e.code ?? 'ERROR', message: e.message ?? 'An error occurred' },
+      });
+      return;
+    }
+    next(err);
+  }
 });
 
-router.delete('/:nanoid/locks/:lockId', requireAuth, (req, res) => {
-  res.json({ success: true, data: { message: 'Lock deletion — not yet implemented' } });
+// ─── POST /api/v1/rooms/:nanoid/leave ─────────────────────────
+// Leave a room.
+
+router.post('/:nanoid/leave', optionalAuth, async (req, res, next) => {
+  try {
+    const clerkId = getUserId(req as unknown as Record<string, unknown>);
+
+    if (!clerkId) {
+      // Anonymous users don't have a member record
+      res.json({ success: true, data: { message: 'Ok' } });
+      return;
+    }
+
+    const dbUserId = await resolveDbUserId(clerkId);
+    if (!dbUserId) {
+      res.status(404).json({
+        success: false,
+        error: { code: 'USER_NOT_FOUND', message: 'User not found in database' },
+      });
+      return;
+    }
+
+    const nanoid = req.params.nanoid as string;
+    const room = await findRoomByNanoid(nanoid);
+    if (!room) {
+      res.status(404).json({
+        success: false,
+        error: { code: 'NOT_FOUND', message: 'Room not found' },
+      });
+      return;
+    }
+
+    const { error } = await supabase
+      .from('room_members')
+      .delete()
+      .eq('room_id', room.id)
+      .eq('user_id', dbUserId);
+
+    if (error) {
+      logger.error('Failed to leave room', { error: error.message, room_id: room.id });
+      res.status(500).json({
+        success: false,
+        error: { code: 'LEAVE_FAILED', message: 'Failed to leave room' },
+      });
+      return;
+    }
+
+    res.json({ success: true, data: { message: 'Left room' } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ─── PATCH /api/v1/rooms/:nanoid/members/:userId ──────────────
+// Change member role (owner only).
+
+router.patch('/:nanoid/members/:userId', requireAuth, async (req, res, next) => {
+  try {
+    const clerkId = requireUserId(req as unknown as Record<string, unknown>);
+    const nanoid = req.params.nanoid as string;
+    const { room } = await verifyOwnership(nanoid, clerkId);
+
+    const { role } = req.body ?? {};
+    const validRoles = ['collaborator', 'spectator'];
+
+    if (!role || !validRoles.includes(role)) {
+      res.status(400).json({
+        success: false,
+        error: {
+          code: 'VALIDATION',
+          message: `Role must be one of: ${validRoles.join(', ')}`,
+        },
+      });
+      return;
+    }
+
+    const { error } = await supabase
+      .from('room_members')
+      .update({ role })
+      .eq('room_id', room.id)
+      .eq('user_id', req.params.userId as string)
+      .neq('role', 'owner'); // Prevent changing the owner's role
+
+    if (error) {
+      logger.error('Failed to update member role', { error: error.message, room_id: room.id });
+      res.status(500).json({
+        success: false,
+        error: { code: 'UPDATE_FAILED', message: 'Failed to update member role' },
+      });
+      return;
+    }
+
+    res.json({ success: true, data: { message: 'Role updated' } });
+  } catch (err: unknown) {
+    const e = err as { statusCode?: number; code?: string; message?: string };
+    if (e.statusCode) {
+      res.status(e.statusCode).json({
+        success: false,
+        error: { code: e.code ?? 'ERROR', message: e.message ?? 'An error occurred' },
+      });
+      return;
+    }
+    next(err);
+  }
+});
+
+// ─── DELETE /api/v1/rooms/:nanoid/members/:userId ─────────────
+// Kick/ban a member (owner only).
+
+router.delete('/:nanoid/members/:userId', requireAuth, async (req, res, next) => {
+  try {
+    const clerkId = requireUserId(req as unknown as Record<string, unknown>);
+    const nanoid = req.params.nanoid as string;
+    const { room } = await verifyOwnership(nanoid, clerkId);
+
+    const targetUserId = req.params.userId as string;
+
+    // Don't allow banning yourself (the owner)
+    if (targetUserId === room.owner_id) {
+      res.status(400).json({
+        success: false,
+        error: { code: 'VALIDATION', message: 'Cannot ban the room owner' },
+      });
+      return;
+    }
+
+    const { error } = await supabase
+      .from('room_members')
+      .update({ role: 'banned' })
+      .eq('room_id', room.id)
+      .eq('user_id', targetUserId);
+
+    if (error) {
+      logger.error('Failed to ban member', { error: error.message, room_id: room.id });
+      res.status(500).json({
+        success: false,
+        error: { code: 'BAN_FAILED', message: 'Failed to ban member' },
+      });
+      return;
+    }
+
+    res.json({ success: true, data: { message: 'Member banned' } });
+  } catch (err: unknown) {
+    const e = err as { statusCode?: number; code?: string; message?: string };
+    if (e.statusCode) {
+      res.status(e.statusCode).json({
+        success: false,
+        error: { code: e.code ?? 'ERROR', message: e.message ?? 'An error occurred' },
+      });
+      return;
+    }
+    next(err);
+  }
+});
+
+// ─── POST /api/v1/rooms/:nanoid/invites ───────────────────────
+// Create an invite (owner only).
+
+router.post('/:nanoid/invites', requireAuth, async (req, res, next) => {
+  try {
+    const clerkId = requireUserId(req as unknown as Record<string, unknown>);
+    const nanoid = req.params.nanoid as string;
+    const { room, dbUserId } = await verifyOwnership(nanoid, clerkId);
+
+    const { expires_in_days, max_uses } = req.body ?? {};
+
+    const inviteCode = generateNanoid(8);
+    const expiresAt = new Date();
+    expiresAt.setDate(expiresAt.getDate() + (typeof expires_in_days === 'number' ? expires_in_days : 7));
+
+    const { data: invite, error } = await supabase
+      .from('room_invites')
+      .insert({
+        room_id: room.id,
+        code: inviteCode,
+        created_by: dbUserId,
+        expires_at: expiresAt.toISOString(),
+        max_uses: typeof max_uses === 'number' ? max_uses : 0,
+        use_count: 0,
+        revoked: false,
+      })
+      .select()
+      .single();
+
+    if (error) {
+      logger.error('Failed to create invite', { error: error.message, room_id: room.id });
+      res.status(500).json({
+        success: false,
+        error: { code: 'INVITE_CREATE_FAILED', message: 'Failed to create invite' },
+      });
+      return;
+    }
+
+    res.status(201).json({ success: true, data: invite });
+  } catch (err: unknown) {
+    const e = err as { statusCode?: number; code?: string; message?: string };
+    if (e.statusCode) {
+      res.status(e.statusCode).json({
+        success: false,
+        error: { code: e.code ?? 'ERROR', message: e.message ?? 'An error occurred' },
+      });
+      return;
+    }
+    next(err);
+  }
+});
+
+// ─── GET /api/v1/invites/:code ────────────────────────────────
+// Resolve an invite code.
+
+router.get('/invites/:code', optionalAuth, async (req, res, next) => {
+  try {
+    const { code } = req.params;
+
+    const { data: invite, error } = await supabase
+      .from('room_invites')
+      .select('*, rooms!inner(title, nanoid)')
+      .eq('code', code)
+      .maybeSingle();
+
+    if (error || !invite) {
+      res.status(404).json({
+        success: false,
+        error: { code: 'INVITE_NOT_FOUND', message: 'Invite not found' },
+      });
+      return;
+    }
+
+    if (invite.revoked) {
+      res.status(403).json({
+        success: false,
+        error: { code: 'INVITE_REVOKED', message: 'This invite has been revoked' },
+      });
+      return;
+    }
+
+    if (new Date(invite.expires_at) < new Date()) {
+      res.status(403).json({
+        success: false,
+        error: { code: 'INVITE_EXPIRED', message: 'This invite has expired' },
+      });
+      return;
+    }
+
+    if (invite.max_uses > 0 && invite.use_count >= invite.max_uses) {
+      res.status(403).json({
+        success: false,
+        error: { code: 'INVITE_EXHAUSTED', message: 'This invite has reached its maximum uses' },
+      });
+      return;
+    }
+
+    // Increment use_count
+    const { error: updateError } = await supabase
+      .from('room_invites')
+      .update({ use_count: invite.use_count + 1 })
+      .eq('id', invite.id);
+
+    if (updateError) {
+      logger.error('Failed to increment invite use_count', { error: updateError.message, invite_id: invite.id });
+    }
+
+    const roomsData = invite.rooms as { title: string; nanoid: string } | undefined;
+
+    res.json({
+      success: true,
+      data: {
+        room_id: invite.room_id,
+        code: invite.code,
+        room_title: roomsData?.title ?? null,
+        room_nanoid: roomsData?.nanoid ?? null,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ─── GET /api/v1/rooms/:nanoid/locks ──────────────────────────
+// Get line locks for a room.
+
+router.get('/:nanoid/locks', optionalAuth, async (req, res, next) => {
+  try {
+    const nanoid = req.params.nanoid as string;
+    const room = await findRoomByNanoid(nanoid);
+    if (!room) {
+      res.status(404).json({
+        success: false,
+        error: { code: 'NOT_FOUND', message: 'Room not found' },
+      });
+      return;
+    }
+
+    const { data: locks, error } = await supabase
+      .from('line_locks')
+      .select('*, users!inner(id, username, display_name, avatar_url)')
+      .eq('room_id', room.id)
+      .order('start_line', { ascending: true });
+
+    if (error) {
+      logger.error('Failed to fetch locks', { error: error.message, room_id: room.id });
+      res.status(500).json({
+        success: false,
+        error: { code: 'QUERY_FAILED', message: 'Failed to fetch locks' },
+      });
+      return;
+    }
+
+    res.json({ success: true, data: locks ?? [] });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ─── POST /api/v1/rooms/:nanoid/locks ─────────────────────────
+// Create a line lock (owner only).
+
+router.post('/:nanoid/locks', requireAuth, async (req, res, next) => {
+  try {
+    const clerkId = requireUserId(req as unknown as Record<string, unknown>);
+    const nanoid = req.params.nanoid as string;
+    const { room } = await verifyOwnership(nanoid, clerkId);
+
+    const { start_line, end_line, lock_type, user_id } = req.body ?? {};
+
+    if (typeof start_line !== 'number' || typeof end_line !== 'number') {
+      res.status(400).json({
+        success: false,
+        error: { code: 'VALIDATION', message: 'start_line and end_line are required numbers' },
+      });
+      return;
+    }
+
+    if (start_line > end_line) {
+      res.status(400).json({
+        success: false,
+        error: { code: 'VALIDATION', message: 'start_line must be <= end_line' },
+      });
+      return;
+    }
+
+    const validLockTypes = ['hard', 'soft'];
+    if (lock_type && !validLockTypes.includes(lock_type)) {
+      res.status(400).json({
+        success: false,
+        error: { code: 'VALIDATION', message: `lock_type must be one of: ${validLockTypes.join(', ')}` },
+      });
+      return;
+    }
+
+    // Validate no overlap with existing locks
+    const { data: existingLocks, error: overlapError } = await supabase
+      .from('line_locks')
+      .select('id, start_line, end_line')
+      .eq('room_id', room.id)
+      .or(`start_line.lte.${end_line},end_line.gte.${start_line}`);
+
+    if (overlapError) {
+      logger.error('Failed to check lock overlap', { error: overlapError.message, room_id: room.id });
+      res.status(500).json({
+        success: false,
+        error: { code: 'OVERLAP_CHECK_FAILED', message: 'Failed to check lock overlap' },
+      });
+      return;
+    }
+
+    // Proper overlap: a lock overlaps if existing.start_line <= new.end_line
+    // AND existing.end_line >= new.start_line
+    const overlaps = (existingLocks ?? []).filter(
+      (l) => l.start_line <= end_line && l.end_line >= start_line,
+    );
+
+    if (overlaps.length > 0) {
+      res.status(409).json({
+        success: false,
+        error: {
+          code: 'LOCK_OVERLAP',
+          message: 'Lock range overlaps with an existing lock',
+          details: { conflicting_locks: overlaps },
+        },
+      });
+      return;
+    }
+
+    // Default to the owner's user_id if not specified
+    const targetUserId = user_id ?? room.owner_id;
+
+    const { data: lock, error } = await supabase
+      .from('line_locks')
+      .insert({
+        room_id: room.id,
+        user_id: targetUserId,
+        start_line,
+        end_line,
+        lock_type: lock_type ?? 'soft',
+      })
+      .select()
+      .single();
+
+    if (error) {
+      logger.error('Failed to create lock', { error: error.message, room_id: room.id });
+      res.status(500).json({
+        success: false,
+        error: { code: 'LOCK_CREATE_FAILED', message: 'Failed to create lock' },
+      });
+      return;
+    }
+
+    res.status(201).json({ success: true, data: lock });
+  } catch (err: unknown) {
+    const e = err as { statusCode?: number; code?: string; message?: string };
+    if (e.statusCode) {
+      res.status(e.statusCode).json({
+        success: false,
+        error: { code: e.code ?? 'ERROR', message: e.message ?? 'An error occurred' },
+      });
+      return;
+    }
+    next(err);
+  }
+});
+
+// ─── DELETE /api/v1/rooms/:nanoid/locks/:lockId ───────────────
+// Delete a line lock (owner only).
+
+router.delete('/:nanoid/locks/:lockId', requireAuth, async (req, res, next) => {
+  try {
+    const clerkId = requireUserId(req as unknown as Record<string, unknown>);
+    const nanoid = req.params.nanoid as string;
+    const { room } = await verifyOwnership(nanoid, clerkId);
+
+    const lockId = req.params.lockId as string;
+
+    const { error } = await supabase
+      .from('line_locks')
+      .delete()
+      .eq('id', lockId)
+      .eq('room_id', room.id);
+
+    if (error) {
+      logger.error('Failed to delete lock', { error: error.message, room_id: room.id, lock_id: lockId });
+      res.status(500).json({
+        success: false,
+        error: { code: 'LOCK_DELETE_FAILED', message: 'Failed to delete lock' },
+      });
+      return;
+    }
+
+    res.json({ success: true, data: { message: 'Lock deleted' } });
+  } catch (err: unknown) {
+    const e = err as { statusCode?: number; code?: string; message?: string };
+    if (e.statusCode) {
+      res.status(e.statusCode).json({
+        success: false,
+        error: { code: e.code ?? 'ERROR', message: e.message ?? 'An error occurred' },
+      });
+      return;
+    }
+    next(err);
+  }
+});
+
+// ─── GET /api/v1/rooms/:nanoid/messages ──────────────────────
+// Get chat message history for a room.
+
+router.get('/:nanoid/messages', optionalAuth, async (req, res, next) => {
+  try {
+    const nanoid = req.params.nanoid as string;
+    const room = await findRoomByNanoid(nanoid);
+    if (!room) {
+      res.status(404).json({
+        success: false,
+        error: { code: 'NOT_FOUND', message: 'Room not found' },
+      });
+      return;
+    }
+
+    const limit = Math.min(parseInt(req.query.limit as string) || 50, 100);
+    const offset = parseInt(req.query.offset as string) || 0;
+
+    const { data: messages, error } = await supabase
+      .from('messages')
+      .select(`
+        id, room_id, content, created_at, user_id,
+        users!inner(id, username, display_name, avatar_url),
+        message_reactions(id, emoji, user_id)
+      `)
+      .eq('room_id', room.id)
+      .order('created_at', { ascending: false })
+      .range(offset, offset + limit - 1);
+
+    if (error) {
+      logger.error('Failed to fetch messages', { error: error.message, room_id: room.id });
+      res.status(500).json({
+        success: false,
+        error: { code: 'QUERY_FAILED', message: 'Failed to fetch messages' },
+      });
+      return;
+    }
+
+    // Map to clean format
+    const data = (messages ?? []).reverse().map((m: Record<string, unknown>) => ({
+      id: m.id,
+      room_id: m.room_id,
+      content: m.content,
+      created_at: m.created_at,
+      user_id: m.user_id,
+      username: (m.users as Record<string, unknown> ?? {}).display_name
+        ?? (m.users as Record<string, unknown> ?? {}).username
+        ?? 'User',
+      avatar_url: (m.users as Record<string, unknown> ?? {}).avatar_url ?? '',
+      reactions: m.message_reactions ?? [],
+    }));
+
+    res.json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
 });
 
 export default router;

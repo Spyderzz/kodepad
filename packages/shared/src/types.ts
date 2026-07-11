@@ -196,6 +196,11 @@ export const LANGUAGE_DISPLAY_NAMES: Record<SupportedLanguage, string> = {
   csharp: 'C# 12',
 };
 
+export const SUPPORTED_LANGUAGES: SupportedLanguage[] = [
+  'python', 'cpp', 'java', 'javascript', 'typescript',
+  'go', 'rust', 'ruby', 'php', 'csharp',
+];
+
 export const JUDGE0_LANGUAGE_IDS: Record<SupportedLanguage, number> = {
   python: 71,
   cpp: 54,
@@ -381,6 +386,7 @@ export interface ServerConfig {
     url: string;
     auth_token: string;
     rate_limit_per_min: number;
+    timeout: number;
   };
 
   groq: {
