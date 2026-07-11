@@ -1,30 +1,62 @@
-# Dependencies
+# ─── Dependencies ───────────────────────────────────
 node_modules/
+.pnpm-store/
+.npm/
 
-# Build output
+# ─── Build output ────────────────────────────────────
 dist/
+build/
+.next/
 
-# Environment
+# ─── Environment ─────────────────────────────────────
 .env
 .env.local
 .env.*.local
+.env.*
+!.env.example
 
-# IDE
+# ─── IDE / Editor ────────────────────────────────────
 .vscode/
 .idea/
 *.swp
 *.swo
+*.swn
+*.bak
+*~
+.~lock.*
 
-# OS
+# ─── OS ──────────────────────────────────────────────
 .DS_Store
 Thumbs.db
+Desktop.ini
+*.lnk
 
-# Logs
+# ─── Logs ────────────────────────────────────────────
 *.log
 logs/
 
-# Test coverage
+# ─── Test coverage ───────────────────────────────────
 coverage/
+.nyc_output/
 
-# TypeScript
+# ─── TypeScript ──────────────────────────────────────
 *.tsbuildinfo
+
+# ─── Docker ──────────────────────────────────────────
+docker-compose.override.yml
+
+# ─── Claude / AI agent personal config ──────────────
+.claude/worktrees/
+.claude/settings.json
+.claude/skills/
+.agents/
+skills-lock.json
+
+# ─── Temp files ──────────────────────────────────────
+tmp/
+temp/
+*.tmp
+
+# ─── Editor data ─────────────────────────────────────
+.eslintcache
+.prettiercache
