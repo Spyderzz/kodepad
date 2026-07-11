@@ -152,6 +152,33 @@ function getOrCreateRoomDoc(roomNanoid: string, roomInfo: RoomInfo): Y.Doc {
     ? new SpectatorDelay(roomInfo.spectator_delay * 1000)
     : null;
 
+  // Restore from latest Supabase snapshot on server restart
+  supabase
+    .from('room_snapshots')
+    .select('ydoc_state')
+    .eq('room_id', roomInfo.id)
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle()
+    .then(({ data: snapshot, error }) => {
+      if (error) {
+        logger.warn('Error fetching Yjs snapshot for restore', { error: error.message, room: roomNanoid });
+        return;
+      }
+      if (snapshot?.ydoc_state) {
+        try {
+          const state = new Uint8Array((snapshot.ydoc_state as unknown as number[]));
+          Y.applyUpdate(yDoc, state);
+          logger.info('Restored Yjs doc from snapshot', { room: roomNanoid });
+        } catch (err) {
+          logger.warn('Failed to restore Yjs snapshot — starting fresh', {
+            error: (err as Error).message,
+            room: roomNanoid,
+          });
+        }
+      }
+    });
+
   // Periodic snapshot to Supabase (every 60s)
   const snapshotInterval = setInterval(async () => {
     try {
