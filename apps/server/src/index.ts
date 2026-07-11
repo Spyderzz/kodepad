@@ -54,8 +54,21 @@ app.use(errorHandler);
 
 // ─── WebSocket Server ────────────────────────────────────────
 
-// TODO: Initialize ws.Server for Yjs relay + chat
-// const wss = new WebSocketServer({ server, path: '/ws' });
+import { WebSocketServer } from 'ws';
+import { handleWsConnection } from './ws/index.js';
+
+const wss = new WebSocketServer({ noServer: true });
+
+// Handle WebSocket upgrade requests
+server.on('upgrade', (req, socket, head) => {
+  if (req.url?.startsWith('/ws/')) {
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      handleWsConnection(ws, req);
+    });
+  } else {
+    socket.destroy();
+  }
+});
 
 // ─── Start ───────────────────────────────────────────────────
 

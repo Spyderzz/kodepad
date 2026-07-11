@@ -47,6 +47,7 @@ export const config: ServerConfig = {
     url: optional('JUDGE0_URL', 'http://localhost:2358'),
     auth_token: required('JUDGE0_AUTH_TOKEN'),
     rate_limit_per_min: optionalInt('JUDGE0_RATE_LIMIT', 10),
+    timeout: optionalInt('JUDGE0_TIMEOUT', 30000),
   },
 
   groq: {

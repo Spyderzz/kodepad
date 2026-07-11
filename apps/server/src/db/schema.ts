@@ -1,0 +1,152 @@
+// ============================================================
+// Kodepad — Supabase Schema Reference (Phase 1.3)
+//
+// This file serves as the authoritative TypeScript representation
+// of the Supabase PostgreSQL schema. Run the SQL in a migration
+// to create the tables.
+//
+// Migration SQL:
+// apps/server/src/db/migrations/001_rooms.sql
+// ============================================================
+
+/**
+ * ─── rooms ─────────────────────────────────────────────────
+ *
+ * ```sql
+ * CREATE TABLE rooms (
+ *   id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+ *   nanoid         TEXT NOT NULL UNIQUE,
+ *   title          TEXT NOT NULL DEFAULT 'Untitled Room',
+ *   description    TEXT NOT NULL DEFAULT '',
+ *   room_type      TEXT NOT NULL DEFAULT 'public'
+ *                    CHECK (room_type IN ('public','private','college','challenge','showcase')),
+ *   language       TEXT NOT NULL DEFAULT 'python',
+ *   tags           TEXT[] NOT NULL DEFAULT '{}',
+ *   is_live        BOOLEAN NOT NULL DEFAULT true,
+ *   owner_id       UUID NOT NULL REFERENCES users(id),
+ *   spectator_delay INTEGER NOT NULL DEFAULT 0,
+ *   created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+ *   closed_at      TIMESTAMPTZ
+ * );
+ *
+ * CREATE INDEX idx_rooms_nanoid ON rooms(nanoid);
+ * CREATE INDEX idx_rooms_owner  ON rooms(owner_id);
+ * CREATE INDEX idx_rooms_live_public ON rooms(is_live, room_type)
+ *   WHERE is_live = true AND room_type = 'public';
+ * ```
+ */
+export interface RoomRow {
+  id: string;
+  nanoid: string;
+  title: string;
+  description: string;
+  room_type: 'public' | 'private' | 'college' | 'challenge' | 'showcase';
+  language: string;
+  tags: string[];
+  is_live: boolean;
+  owner_id: string;
+  spectator_delay: number;
+  created_at: string;
+  closed_at: string | null;
+}
+
+/**
+ * ─── room_members ──────────────────────────────────────────
+ *
+ * ```sql
+ * CREATE TABLE room_members (
+ *   id        UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+ *   room_id   UUID NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+ *   user_id   UUID NOT NULL REFERENCES users(id),
+ *   role      TEXT NOT NULL DEFAULT 'spectator'
+ *               CHECK (role IN ('owner','collaborator','spectator','banned')),
+ *   joined_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+ *   UNIQUE(room_id, user_id)
+ * );
+ *
+ * CREATE INDEX idx_rm_room ON room_members(room_id);
+ * CREATE INDEX idx_rm_user ON room_members(user_id);
+ * ```
+ */
+export interface RoomMemberRow {
+  id: string;
+  room_id: string;
+  user_id: string;
+  role: 'owner' | 'collaborator' | 'spectator' | 'banned';
+  joined_at: string;
+}
+
+/**
+ * ─── room_invites ─────────────────────────────────────────
+ *
+ * ```sql
+ * CREATE TABLE room_invites (
+ *   id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+ *   room_id    UUID NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+ *   code       TEXT NOT NULL UNIQUE,
+ *   created_by UUID NOT NULL REFERENCES users(id),
+ *   expires_at TIMESTAMPTZ NOT NULL,
+ *   max_uses   INTEGER NOT NULL DEFAULT 0,
+ *   use_count  INTEGER NOT NULL DEFAULT 0,
+ *   revoked    BOOLEAN NOT NULL DEFAULT false,
+ *   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+ * );
+ *
+ * CREATE INDEX idx_invites_code ON room_invites(code);
+ * ```
+ */
+export interface RoomInviteRow {
+  id: string;
+  room_id: string;
+  code: string;
+  created_by: string;
+  expires_at: string;
+  max_uses: number;
+  use_count: number;
+  revoked: boolean;
+  created_at: string;
+}
+
+/**
+ * ─── line_locks ────────────────────────────────────────────
+ *
+ * ```sql
+ * CREATE TABLE line_locks (
+ *   id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+ *   room_id    UUID NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+ *   user_id    UUID NOT NULL REFERENCES users(id),
+ *   start_line INTEGER NOT NULL,
+ *   end_line   INTEGER NOT NULL,
+ *   lock_type  TEXT NOT NULL DEFAULT 'soft'
+ *                CHECK (lock_type IN ('hard', 'soft')),
+ *   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+ *   CHECK (start_line <= end_line)
+ * );
+ *
+ * CREATE INDEX idx_locks_room ON line_locks(room_id);
+ * ```
+ */
+export interface LineLockRow {
+  id: string;
+  room_id: string;
+  user_id: string;
+  start_line: number;
+  end_line: number;
+  lock_type: 'hard' | 'soft';
+  created_at: string;
+}
+
+// ─── Helper query shapes returned by Supabase joins ──────────
+
+export interface RoomWithMembersCount extends RoomRow {
+  room_members: Array<{ count: number }>;
+}
+
+export interface RoomMemberWithUser extends RoomMemberRow {
+  users: {
+    id: string;
+    username: string | null;
+    display_name: string | null;
+    avatar_url: string | null;
+  } | null;
+}
