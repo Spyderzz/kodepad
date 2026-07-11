@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { useAuth, useUser } from '@clerk/clerk-react';
 import { useNavigate } from 'react-router-dom';
 import { apiPatch, apiDelete, apiGet } from '../services/api';
+import { CollegeVerification } from '../components/room/CollegeVerification';
 
 export default function ProfilePage() {
   const { isSignedIn, isLoaded } = useAuth();
@@ -141,6 +142,11 @@ export default function ProfilePage() {
           {saving ? 'Saving...' : 'Save Changes'}
         </button>
       </form>
+
+      {/* College Verification */}
+      <div className="mb-8">
+        <CollegeVerification />
+      </div>
 
       {/* Data Export */}
       <div className="mb-8 rounded-lg border border-surface-800 p-4">
