@@ -59,4 +59,10 @@ export const config: ServerConfig = {
   resend: {
     api_key: required('RESEND_API_KEY'),
   },
+
+  github: {
+    token: optional('GITHUB_TOKEN', ''),
+    client_id: optional('GITHUB_CLIENT_ID', ''),
+    client_secret: optional('GITHUB_CLIENT_SECRET', ''),
+  },
 };
