@@ -14,14 +14,10 @@ import { supabase } from '../services/supabase.js';
 import { verifyToken } from '../services/clerk.js';
 import { logger } from '../lib/logger.js';
 import { SpectatorDelay } from './spectatorDelay.js';
+import { setRoomState, deleteRoomState } from './roomState.js';
+import type { RoomInfo } from './roomState.js';
 
 // ─── Types ──────────────────────────────────────────────────────
-
-interface RoomInfo {
-  id: string;
-  owner_id: string;
-  spectator_delay: number;
-}
 
 interface UserInfo {
   dbUserId: string | null;
@@ -207,6 +203,7 @@ function getOrCreateRoomDoc(roomNanoid: string, roomInfo: RoomInfo): Y.Doc {
 
   state = { info: roomInfo, yDoc, spectatorDelay, snapshotInterval };
   roomStates.set(roomNanoid, state);
+  setRoomState(roomNanoid, { info: roomInfo, yDoc });
 
   logger.info('Created new Yjs room doc', { room: roomNanoid });
   return yDoc;
@@ -311,6 +308,7 @@ export function cleanupRoom(roomNanoid: string): void {
   state.yDoc.destroy();
   yDocs.delete(roomNanoid);
   roomStates.delete(roomNanoid);
+  deleteRoomState(roomNanoid);
 
   logger.info('Cleaned up room state', { room: roomNanoid });
 }

@@ -262,6 +262,10 @@ export type WSMessageType =
   | 'room:role_changed'
   | 'room:lock_updated'
   | 'room:spectator_delay_changed'
+  | 'contribution:requested'
+  | 'contribution:approved'
+  | 'contribution:rejected'
+  | 'contribution:merged'
   | 'error';
 
 export interface WSMessage<T = unknown> {
@@ -357,6 +361,72 @@ export interface SpectatorState {
   is_live: boolean;
   remaining_ms: number;      // ms until spectator catches up
   total_delay_ms: number;
+}
+
+// ─── Contributions ──────────────────────────────────────────
+
+export type ContributionStatus = 'pending' | 'approved' | 'rejected' | 'expired' | 'merged';
+
+export interface ContributionRequest {
+  id: string;
+  room_id: string;
+  requester_id: string;
+  status: ContributionStatus;
+  message: string;
+  created_at: string;
+  expires_at: string;
+  decided_at: string | null;
+  decided_by: string | null;
+  merged_at: string | null;
+}
+
+export interface ContributionRequestWithUser extends ContributionRequest {
+  requester: Pick<User, 'id' | 'username' | 'display_name' | 'avatar_url'>;
+}
+
+export interface ContributionCreateRequest {
+  message?: string;
+}
+
+export interface ContributorStats {
+  id: string;
+  room_id: string;
+  user_id: string;
+  approved_count: number;
+  rejected_count: number;
+}
+
+export interface ContributionDiff {
+  main_state_base64: string;
+  shadow_state_base64: string;
+}
+
+export interface WSContributionEvent {
+  type: 'contribution:requested' | 'contribution:approved' | 'contribution:rejected' | 'contribution:merged';
+  payload: {
+    request_id: string;
+    room_nanoid: string;
+    requester_id: string;
+    requester_name: string;
+    status: ContributionStatus;
+    message?: string;
+  };
+}
+
+// ─── VFS (Virtual File System) ─────────────────────────────
+
+export interface VfsFile {
+  id: string;
+  room_id: string;
+  path: string;
+  language: string;
+  created_by: string | null;
+  created_at: string;
+}
+
+export interface CreateFileRequest {
+  path: string;
+  language?: string;
 }
 
 // ─── Config / Env ────────────────────────────────────────────
