@@ -45,7 +45,7 @@ export const config: ServerConfig = {
 
   judge0: {
     url: optional('JUDGE0_URL', 'http://localhost:2358'),
-    auth_token: required('JUDGE0_AUTH_TOKEN'),
+    auth_token: optional('JUDGE0_AUTH_TOKEN', ''), // optional — validated at runtime when /execute endpoints are used
     rate_limit_per_min: optionalInt('JUDGE0_RATE_LIMIT', 10),
     timeout: optionalInt('JUDGE0_TIMEOUT', 30000),
   },
@@ -64,5 +64,24 @@ export const config: ServerConfig = {
     token: optional('GITHUB_TOKEN', ''),
     client_id: optional('GITHUB_CLIENT_ID', ''),
     client_secret: optional('GITHUB_CLIENT_SECRET', ''),
+  },
+
+  gemini: {
+    api_key: optional('GEMINI_API_KEY', ''),
+    free_model: optional('GEMINI_FREE_MODEL', 'gemini-2.0-flash'),
+    pro_model: optional('GEMINI_PRO_MODEL', 'gemini-2.0-pro'),
+    rate_limit_per_min: optionalInt('GEMINI_RATE_LIMIT', 30),
+  },
+
+  admin: {
+    clerk_ids: optional('ADMIN_CLERK_IDS', '').split(',').map((s) => s.trim()).filter(Boolean),
+  },
+
+  spaces: {
+    region: optional('SPACES_REGION', 'nyc3'),
+    bucket: optional('SPACES_BUCKET', 'kodepad-recordings'),
+    access_key: optional('SPACES_ACCESS_KEY', ''),
+    secret_key: optional('SPACES_SECRET_KEY', ''),
+    cdn_url: optional('SPACES_CDN_URL', ''),
   },
 };

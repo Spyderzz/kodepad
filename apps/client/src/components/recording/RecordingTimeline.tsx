@@ -24,7 +24,7 @@ export function RecordingTimeline({ roomNanoid, onTimeChange }: RecordingTimelin
 
   const [currentTime, setCurrentTime] = useState<number>(0);
   const [duration, setDuration] = useState<number>(meta?.duration_ms ?? 0);
-  const animationRef = useRef<number>();
+  const animationRef = useRef<number | undefined>(undefined);
 
   // Load segments on mount
   useEffect(() => {

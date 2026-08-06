@@ -1,7 +1,7 @@
 /**
  * useMultiFile — VFS-aware multi-file state for the editor.
  */
-import { useState, useCallback, useRef } from 'react';
+import { useState, useCallback, useRef, useEffect } from 'react';
 import * as Y from 'yjs';
 import { apiPost, apiDelete } from '../services/api';
 
@@ -54,14 +54,18 @@ export function useMultiFile({ nanoid, yDoc }: UseMultiFileOptions): UseMultiFil
     setCurrentFile(path);
   }, []);
 
+  // Self-heal: if currentFile was removed (closed/deleted), switch to the first remaining file
+  useEffect(() => {
+    if (currentFile && !files.some((f) => f.path === currentFile)) {
+      setCurrentFile(files.length > 0 ? files[0].path : null);
+    }
+  }, [files, currentFile]);
+
   // Close a file tab
   const closeFile = useCallback((path: string) => {
     openFilesRef.current.delete(path);
     setFiles((prev) => prev.filter((f) => f.path !== path));
-    if (currentFile === path) {
-      setCurrentFile(files.length > 1 ? files[files.length - 2]?.path ?? null : null);
-    }
-  }, [currentFile, files]);
+  }, []);
 
   // Create a new file via API + Yjs
   const createFile = useCallback(async (path: string) => {
@@ -82,10 +86,7 @@ export function useMultiFile({ nanoid, yDoc }: UseMultiFileOptions): UseMultiFil
       vfs.delete(path);
     }
     setFiles((prev) => prev.filter((f) => f.path !== path));
-    if (currentFile === path) {
-      setCurrentFile(files.length > 1 ? files[0]?.path ?? null : null);
-    }
-  }, [nanoid, yDoc, currentFile, files]);
+  }, [nanoid, yDoc]);
 
   // Mark a file as dirty/clean
   const markDirty = useCallback((path: string, dirty: boolean) => {

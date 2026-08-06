@@ -1,10 +1,206 @@
 @import "tailwindcss";
 
-/* ─── Line-Range Lock Styles ────────────────────────────── */
+/* ===================================================================
+   Kodepad — Design System
+   ===================================================================
+   Brand:     Collaborative coding platform
+   Register:  Product (tool, editor, collaboration)
+   Palette:   Dark OLED mode — deep navy-slate base, emerald-teal accent
+   Typography: Inter (UI) · JetBrains Mono (code)
+   =================================================================== */
+
+/* ─── Theme Tokens ─────────────────────────────────────────────── */
+
+@theme {
+  /* Brand — emerald-teal collaboration accent */
+  --color-brand-50: #ecfdf5;
+  --color-brand-100: #d1fae5;
+  --color-brand-200: #a7f3d0;
+  --color-brand-300: #6ee7b7;
+  --color-brand-400: #34d399;
+  --color-brand-500: #10b981;
+  --color-brand-600: #059669;
+  --color-brand-700: #047857;
+  --color-brand-800: #065f46;
+  --color-brand-900: #064e3b;
+  --color-brand-950: #022c22;
+
+  /* Surface — cool navy-slate stepped scale */
+  --color-surface-50: #f0f3f9;
+  --color-surface-100: #dae0ea;
+  --color-surface-200: #b5c0d4;
+  --color-surface-300: #8a9bb8;
+  --color-surface-400: #64748b;
+  --color-surface-500: #4b5a73;
+  --color-surface-600: #364153;
+  --color-surface-700: #283141;
+  --color-surface-800: #1a2133;
+  --color-surface-850: #141b2b;
+  --color-surface-900: #0e1320;
+  --color-surface-950: #080c14;
+
+  /* Accent for code execution — green */
+  --color-execute-50: #f0fdf4;
+  --color-execute-100: #dcfce7;
+  --color-execute-200: #bbf7d0;
+  --color-execute-300: #86efac;
+  --color-execute-400: #4ade80;
+  --color-execute-500: #22c55e;
+  --color-execute-600: #16a34a;
+  --color-execute-700: #15803d;
+  --color-execute-800: #166534;
+  --color-execute-900: #14532d;
+
+  /* Accent for collaboration — indigo */
+  --color-accent-50: #eef2ff;
+  --color-accent-100: #e0e7ff;
+  --color-accent-200: #c7d2fe;
+  --color-accent-300: #a5b4fc;
+  --color-accent-400: #818cf8;
+  --color-accent-500: #6366f1;
+  --color-accent-600: #4f46e5;
+  --color-accent-700: #4338ca;
+  --color-accent-800: #3730a3;
+  --color-accent-900: #312e81;
+
+  /* Semantic colors */
+  --color-success: #22c55e;
+  --color-warning: #f59e0b;
+  --color-error:   #ef4444;
+  --color-info:    #3b82f6;
+
+  /* Fonts */
+  --font-ui:    'Inter', system-ui, -apple-system, sans-serif;
+  --font-code:  'JetBrains Mono', 'Fira Code', 'Cascadia Code', monospace;
+}
+
+/* ─── Base Styles ────────────────────────────────────────────── */
+
+html {
+  font-family: var(--font-ui);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+html, body {
+  height: 100%;
+  overflow: hidden;
+  background: var(--color-surface-950);
+  color: var(--color-surface-100);
+}
+
+#root {
+  height: 100%;
+}
+
+/* ─── Selection ────────────────────────────────────────────────── */
+
+::selection {
+  background: rgba(16, 185, 129, 0.25);
+  color: white;
+}
+
+/* ─── Focus Ring ───────────────────────────────────────────────── */
+
+*:focus-visible {
+  outline: 2px solid var(--color-brand-500);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+/* ─── Scrollbar ────────────────────────────────────────────────── */
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--color-surface-700);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--color-surface-600);
+}
+
+/* ─── Text Truncation Helpers ──────────────────────────────────── */
+
+.text-balance {
+  text-wrap: balance;
+}
+
+/* ─── Animation Keyframes ──────────────────────────────────────── */
+
+@keyframes pulse-subtle {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.7; }
+}
+
+@keyframes slide-up {
+  from { transform: translateY(8px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+
+@keyframes slide-down {
+  from { transform: translateY(-8px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+
+@keyframes fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes scale-in {
+  from { transform: scale(0.95); opacity: 0; }
+  to { transform: scale(1); opacity: 1; }
+}
+
+@keyframes shimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+
+.animate-slide-up {
+  animation: slide-up 0.2s ease-out;
+}
+
+.animate-slide-down {
+  animation: slide-down 0.2s ease-out;
+}
+
+.animate-fade-in {
+  animation: fade-in 0.2s ease-out;
+}
+
+.animate-scale-in {
+  animation: scale-in 0.15s ease-out;
+}
+
+/* ─── Skeleton Shimmer ───────────────────────────────────────── */
+
+.skeleton {
+  background: linear-gradient(
+    90deg,
+    var(--color-surface-800) 25%,
+    var(--color-surface-700) 50%,
+    var(--color-surface-800) 75%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.5s ease-in-out infinite;
+  border-radius: 4px;
+}
+
+/* ─── Line-Range Lock Styles ────────────────────────────────── */
 
 .line-lock-shade {
   background-color: rgba(239, 68, 68, 0.06);
-  border-left: 3px solid rgba(239, 68, 68, 0.5);
+  border-left: 3px solid rgba(239, 68, 68, 0.5); /* impeccable-disable side-tab — editor gutter lock indicator */
 }
 
 .lock-hard-gutter {
@@ -21,7 +217,36 @@
   border-radius: 2px;
 }
 
-/* ─── Remote Cursor Styles ──────────────────────────── */
+/* ─── AI-Generated Code Amber Gutter Styles ────────────────────── */
+
+.ai-code-shade {
+  background-color: rgba(245, 158, 11, 0.05);
+  border-left: 3px solid rgba(245, 158, 11, 0.4);
+}
+
+.ai-gutter-amber {
+  background: rgba(245, 158, 11, 0.7);
+  width: 4px !important;
+  margin-left: 2px;
+  border-radius: 2px;
+}
+
+.ai-glyph-amber {
+  background: rgba(245, 158, 11, 0.2);
+}
+
+.ai-glyph-amber::before {
+  content: '✦';
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: rgba(245, 158, 11, 0.9);
+  font-size: 10px;
+  line-height: 1;
+  height: 100%;
+}
+
+/* ─── Remote Cursor Styles ──────────────────────────────────── */
 
 .remote-cursor-label {
   position: absolute;
@@ -37,7 +262,6 @@
   line-height: 1.4;
 }
 
-/* Remote cursor decorations are injected dynamically by Monaco */
 [class^="remote-cursor-"],
 [class*=" remote-cursor-"] {
   width: 2px !important;
@@ -48,85 +272,18 @@
   opacity: 0.3;
 }
 
-/* ─── Kodepad Design Tokens ─────────────────────────────── */
+/* ─── Reduced Motion ─────────────────────────────────────────── */
 
-@theme {
-  --color-brand-50: #eef2ff;
-  --color-brand-100: #e0e7ff;
-  --color-brand-200: #c7d2fe;
-  --color-brand-300: #a5b4fc;
-  --color-brand-400: #818cf8;
-  --color-brand-500: #6366f1;
-  --color-brand-600: #4f46e5;
-  --color-brand-700: #4338ca;
-  --color-brand-800: #3730a3;
-  --color-brand-900: #312e81;
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 
-  --color-surface-50: #f8fafc;
-  --color-surface-100: #f1f5f9;
-  --color-surface-200: #e2e8f0;
-  --color-surface-300: #cbd5e1;
-  --color-surface-400: #94a3b8;
-  --color-surface-500: #64748b;
-  --color-surface-600: #475569;
-  --color-surface-700: #334155;
-  --color-surface-800: #1e293b;
-  --color-surface-900: #0f172a;
-  --color-surface-950: #020617;
-}
-
-/* ─── Base Styles ───────────────────────────────────────── */
-
-html,
-body {
-  height: 100%;
-  overflow: hidden;
-}
-
-#root {
-  height: 100%;
-}
-
-/* ─── Scrollbar Styling ─────────────────────────────────── */
-
-::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-::-webkit-scrollbar-thumb {
-  background: var(--color-surface-700);
-  border-radius: 4px;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: var(--color-surface-600);
-}
-
-/* ─── Focus Ring ────────────────────────────────────────── */
-
-*:focus-visible {
-  outline: 2px solid var(--color-brand-500);
-  outline-offset: 2px;
-}
-
-/* ─── Animation Keyframes ───────────────────────────────── */
-
-@keyframes pulse-subtle {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.7; }
-}
-
-@keyframes slide-up {
-  from { transform: translateY(8px); opacity: 0; }
-  to { transform: translateY(0); opacity: 1; }
-}
-
-@keyframes fade-in {
-  from { opacity: 0; }
-  to { opacity: 1; }
+  .skeleton {
+    background: var(--color-surface-800);
+    animation: none;
+  }
 }

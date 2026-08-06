@@ -15,8 +15,9 @@ export async function submitCode(
   language: SupportedLanguage,
   code: string,
   stdin?: string,
+  roomNanoid?: string,
 ): Promise<{ token: string }> {
-  return apiPost<{ token: string }>('/execute', { language, code, stdin });
+  return apiPost<{ token: string }>('/execute', { language, code, stdin, room_nanoid: roomNanoid });
 }
 
 /**
@@ -40,8 +41,9 @@ export async function executeCode(
   language: SupportedLanguage,
   code: string,
   stdin?: string,
+  roomNanoid?: string,
 ): Promise<ExecutionResult> {
-  const { token } = await submitCode(language, code, stdin);
+  const { token } = await submitCode(language, code, stdin, roomNanoid);
 
   const maxAttempts = Math.floor(MAX_POLL_TIME / POLL_INTERVAL);
   let attempts = 0;

@@ -215,3 +215,47 @@ export interface CollegeMemberRow {
   user_id: string;
   verified_at: string;
 }
+
+// ─── Session Recording ──────────────────────────────────────────
+
+export interface RecordingSegmentRow {
+  id: string;
+  room_id: string;
+  segment_index: number;
+  start_timestamp: string;
+  end_timestamp: string;
+  spaces_object_key: string;
+  update_count: number;
+  compressed_size_bytes: number;
+  created_at: string;
+}
+
+// ─── College Community ──────────────────────────────────────────
+
+export interface CollegeEventRow {
+  id: string;
+  college_id: string;
+  title: string;
+  description: string;
+  event_type: 'workshop' | 'challenge' | 'hackathon';
+  starts_at: string;
+  ends_at: string;
+  capacity: number | null;
+  room_nanoid: string | null;
+  created_by: string;
+  created_at: string;
+}
+
+export interface EventRegistrationRow {
+  id: string;
+  event_id: string;
+  user_id: string;
+  registered_at: string;
+}
+
+export interface CollegeAdminRow {
+  id: string;
+  college_id: string;
+  user_id: string;
+  created_at: string;
+}

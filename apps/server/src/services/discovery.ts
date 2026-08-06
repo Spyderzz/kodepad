@@ -27,6 +27,25 @@ export async function recordActivity(roomId: string, weight: number = 1): Promis
 }
 
 /**
+ * Record a college leaderboard activity.
+ * Increments the user's score in the college's weekly leaderboard sorted set.
+ * Called when a user performs an activity in a college room.
+ */
+export async function recordCollegeActivity(
+  collegeId: string,
+  userId: string,
+  activityType: 'room_create' | 'contribution_approved' | 'execution_run' | 'room_join',
+  weight?: number
+): Promise<void> {
+  try {
+    const { recordActivity } = await import('./collegeCommunity.js');
+    await recordActivity(collegeId, userId, activityType, weight);
+  } catch (err) {
+    logger.error('Failed to record college activity', { error: (err as Error).message });
+  }
+}
+
+/**
  * Get trending room IDs sorted by activity score.
  */
 async function getTrendingRoomIds(limit: number = 20, offset: number = 0): Promise<string[]> {
@@ -76,7 +95,7 @@ export async function discoverRooms(params: {
 
   // Trending tab: use Redis sorted set
   if (params.tab === 'trending') {
-    const trendingIds = await getTrendingRoomIds(limit * 2, offset); // fetch extra to allow filtering
+    const trendingIds = await getTrendingRoomIds(limit * 3, 0); // fetch more to allow filtering, no offset
     const scores = await getTrendingScores(trendingIds);
 
     if (trendingIds.length > 0) {

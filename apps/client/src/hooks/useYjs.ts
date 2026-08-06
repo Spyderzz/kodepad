@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from 'react';
 import * as Y from 'yjs';
 import { WebsocketProvider } from 'y-websocket';
 import { IndexeddbPersistence } from 'y-indexeddb';
-import { useAuth } from '@clerk/clerk-react';
+import { useAuth, useUser } from '@clerk/clerk-react';
 import { getUserColor } from '../lib/colors';
 import { getSessionToken } from '../services/api';
 
@@ -26,13 +26,14 @@ interface UseYjsReturn {
 }
 
 export function useYjs({ nanoid }: UseYjsOptions): UseYjsReturn {
-  const { isSignedIn, user, isLoaded } = useAuth();
+  const { isSignedIn, isLoaded } = useAuth();
+  const { user } = useUser();
   const [isConnected, setIsConnected] = useState(false);
   const [isSynced, setIsSynced] = useState(false);
 
-  const docRef = useRef<Y.Doc>(null);
-  const providerRef = useRef<WebsocketProvider>(null);
-  const indexeddbRef = useRef<IndexeddbPersistence>(null);
+  const docRef = useRef<Y.Doc | null>(null);
+  const providerRef = useRef<WebsocketProvider | null>(null);
+  const indexeddbRef = useRef<IndexeddbPersistence | null>(null);
   const stateRef = useRef({ doc: null as Y.Doc | null, provider: null as WebsocketProvider | null });
 
   useEffect(() => {

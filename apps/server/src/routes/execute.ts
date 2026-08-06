@@ -11,6 +11,8 @@ import { optionalAuth } from '../middleware/auth.js';
 import { rateLimit } from '../middleware/rateLimit.js';
 import { config } from '../lib/config.js';
 import { submitCode, getSubmission } from '../services/judge0.js';
+import { supabase } from '../services/supabase.js';
+import { logger } from '../lib/logger.js';
 import type { SupportedLanguage } from '@kodepad/shared';
 import { SUPPORTED_LANGUAGES } from '@kodepad/shared';
 import { AppError } from '../middleware/errorHandler.js';
@@ -31,10 +33,11 @@ router.post(
   optionalAuth,
   rateLimit({ max_tokens: config.judge0.rate_limit_per_min }),
   async (req: Request, res: Response) => {
-    const { language, code, stdin } = req.body as {
+    const { language, code, stdin, room_nanoid } = req.body as {
       language?: string;
       code?: string;
       stdin?: string;
+      room_nanoid?: string;
     };
 
     // Validate required fields
@@ -56,6 +59,43 @@ router.post(
     }
 
     const token = await submitCode(language as SupportedLanguage, code, stdin);
+
+    // Record college activity for execution if room is a college room
+    const reqUser = (req as { user?: { sub?: string } }).user;
+    if (room_nanoid && reqUser?.sub) {
+      try {
+        // Resolve clerk_id -> db user_id
+        const { data: user } = await supabase
+          .from('users')
+          .select('id')
+          .eq('clerk_id', reqUser.sub)
+          .single();
+
+        if (user) {
+          // Find room and its college (via owner's college membership)
+          const { data: room } = await supabase
+            .from('rooms')
+            .select('id, room_type, owner_id')
+            .eq('nanoid', room_nanoid)
+            .single();
+
+          if (room?.room_type === 'college' && room.owner_id) {
+            const { data: collegeMember } = await supabase
+              .from('college_members')
+              .select('college_id')
+              .eq('user_id', room.owner_id)
+              .maybeSingle();
+
+            if (collegeMember?.college_id) {
+              const { recordCollegeActivity } = await import('../services/discovery.js');
+              await recordCollegeActivity(collegeMember.college_id, user.id, 'execution_run', 1);
+            }
+          }
+        }
+      } catch (collegeErr) {
+        logger.debug('Could not record college activity for execution', { error: (collegeErr as Error).message });
+      }
+    }
 
     res.json({
       success: true,
