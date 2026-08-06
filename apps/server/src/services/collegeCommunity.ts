@@ -518,3 +518,150 @@ export async function isRegistered(
     return false;
   }
 }
+
+/**
+ * Archive a weekly leaderboard from Redis to Supabase for permanent storage.
+ * Called by the archival cron job (or manually for backfill).
+ *
+ * @param collegeId - College UUID
+ * @param weekStr - Week string in 'YYYY-WW' format
+ * @returns Number of entries archived
+ */
+export async function archiveLeaderboardWeek(
+  collegeId: string,
+  weekStr: string
+): Promise<{ archived: number; errors: string[] }> {
+  const key = `college:leaderboard:${collegeId}:${weekStr}`;
+
+  // Fetch full leaderboard from Redis (top N with scores)
+  const results = await redis.zrevrange(key, 0, -1, 'WITHSCORES');
+  if (results.length === 0) {
+    return { archived: 0, errors: ['Leaderboard key not found or empty'] };
+  }
+
+  const entries: Array<{
+    userId: string;
+    score: number;
+    breakdown: { room_create: number; contribution_approved: number; execution_run: number; room_join: number };
+  }> = [];
+
+  for (let i = 0; i < results.length; i += 2) {
+    const userId = results[i];
+    const score = parseFloat(results[i + 1]);
+
+    // Get breakdown
+    const breakdownKey = `${key}:breakdown:${userId}`;
+    const breakdownRaw = await redis.hgetall(breakdownKey);
+
+    entries.push({
+      userId,
+      score,
+      breakdown: {
+        room_create: parseInt(breakdownRaw?.room_create ?? '0'),
+        contribution_approved: parseInt(breakdownRaw?.contribution_approved ?? '0'),
+        execution_run: parseInt(breakdownRaw?.execution_run ?? '0'),
+        room_join: parseInt(breakdownRaw?.room_join ?? '0'),
+      },
+    });
+  }
+
+  // Insert into Supabase
+  const errors: string[] = [];
+  let archived = 0;
+
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i];
+    const { error } = await supabase
+      .from('college_leaderboard_archive')
+      .upsert({
+        college_id: collegeId,
+        week: weekStr,
+        user_id: e.userId,
+        rank: i + 1,
+        score: e.score,
+        room_create: e.breakdown.room_create,
+        contribution_approved: e.breakdown.contribution_approved,
+        execution_run: e.breakdown.execution_run,
+        room_join: e.breakdown.room_join,
+      }, { onConflict: 'college_id,week,user_id' });
+
+    if (error) {
+      errors.push(`user ${e.userId}: ${error.message}`);
+    } else {
+      archived++;
+    }
+  }
+
+  // Record job completion
+  await supabase
+    .from('leaderboard_archive_job')
+    .upsert({
+      college_id: collegeId,
+      week: weekStr,
+      status: errors.length > 0 ? 'failed' : 'completed',
+      archived_count: archived,
+      error_message: errors.length > 0 ? errors.join('; ') : null,
+      completed_at: new Date().toISOString(),
+    }, { onConflict: 'college_id,week' });
+
+  return { archived, errors };
+}
+
+/**
+ * Run archival for all active colleges for the previous week.
+ * This is meant to be called by a cron job (e.g., weekly on Monday).
+ */
+export async function runWeeklyLeaderboardArchival(): Promise<void> {
+  const lastWeek = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+  const weekStr = currentWeek(lastWeek);
+
+  // Find all active colleges
+  const { data: colleges, error } = await supabase
+    .from('colleges')
+    .select('id')
+    .eq('status', 'active');
+
+  if (error || !colleges || colleges.length === 0) {
+    logger.warn('No active colleges found for leaderboard archival');
+    return;
+  }
+
+  // Create pending jobs
+  for (const c of colleges) {
+    await supabase
+      .from('leaderboard_archive_job')
+      .upsert({
+        college_id: c.id,
+        week: weekStr,
+        status: 'pending',
+        source: 'redis',
+      }, { onConflict: 'college_id,week' });
+  }
+
+  // Process each college
+  for (const c of colleges) {
+    try {
+      const { archived, errors } = await archiveLeaderboardWeek(c.id, weekStr);
+      if (errors.length > 0) {
+        logger.error('Leaderboard archival partial failure', {
+          collegeId: c.id,
+          week: weekStr,
+          archived,
+          errors,
+        });
+      } else {
+        logger.info('Leaderboard archived successfully', {
+          collegeId: c.id,
+          week: weekStr,
+          archived,
+        });
+      }
+    } catch (err) {
+      logger.error('Leaderboard archival failed', {
+        collegeId: c.id,
+        week: weekStr,
+        error: (err as Error).message,
+      });
+    }
+  }
+}

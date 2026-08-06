@@ -6,15 +6,10 @@
  */
 import { useEffect, useState, useCallback } from 'react';
 import type { WebsocketProvider } from 'y-websocket';
+import type { AwarenessUser, AwarenessState } from '@kodepad/shared';
 
-export interface RemoteUser {
+export interface RemoteUser extends AwarenessUser {
   id: number; // Yjs awareness client ID
-  name: string;
-  color: string;
-  avatar_url: string;
-  is_owner: boolean;
-  is_spectator: boolean;
-  user_id: string | null;
   cursor?: { anchor: { line: number; ch: number }; head: { line: number; ch: number } } | null;
   selection?: { anchor: { line: number; ch: number }; head: { line: number; ch: number } } | null;
 }
@@ -45,25 +40,21 @@ export function useAwareness(
       // Skip local user
       if (clientId === awareness.clientID) return;
 
-      const user = (state as Record<string, unknown>).user as Record<string, unknown> | undefined;
+      const rawState = state as Record<string, unknown> | undefined;
+      const user = rawState?.user as AwarenessUser | undefined;
       if (!user) return;
 
       // Extract cursor/selection from Yjs awareness cursor field
       // Yjs awareness format: { cursor: { anchor: {x,y}, head: {x,y} } }
-      const cursorState = (state as Record<string, unknown>).cursor as
+      const cursorState = (rawState?.cursor as
         | { anchor: { line: number; ch: number }; head: { line: number; ch: number } }
         | null
-        | undefined;
+        | undefined) ?? null;
 
       users.push({
         id: clientId,
-        name: (user.name as string) ?? `User ${clientId}`,
-        color: (user.color as string) ?? '#7c3aed',
-        avatar_url: (user.avatar_url as string) ?? '',
-        is_owner: (user.is_owner as boolean) ?? false,
-        is_spectator: (user.is_spectator as boolean) ?? false,
-        user_id: (user.user_id as string) ?? null,
-        cursor: cursorState ?? null,
+        ...user,
+        cursor: cursorState,
       });
     });
 

@@ -9,13 +9,14 @@ import { config } from '../lib/config.js';
 import { supabase } from './supabase.js';
 import { redis } from './redis.js';
 import { logger } from '../lib/logger.js';
+import type { YjsUpdateOrigin } from '@kodepad/shared';
 
 // ─── Types ────────────────────────────────────────────────────────
 
 export interface RecordingUpdate {
   update: Uint8Array;
   timestamp: number;      // server timestamp (ms since epoch)
-  origin: any;            // Yjs tracked origin (for undo scoping)
+  origin: YjsUpdateOrigin;            // Yjs tracked origin (for undo scoping)
 }
 
 export interface RecordingSegment {
@@ -43,7 +44,6 @@ const KEYS = {
   active: (roomId: string) => `recording:${roomId}:active`,
 };
 
-const FLUSH_INTERVAL_MS = 5000; // 5 seconds
 const ACTIVE_TTL_SECONDS = 3600; // 1 hour
 
 // ─── Recording State ──────────────────────────────────────────────
@@ -86,7 +86,7 @@ export async function initRecording(roomId: string, roomNanoid: string): Promise
 /**
  * Record a Yjs update. Pushes to Redis buffer with timestamp.
  */
-export async function recordUpdate(roomId: string, update: Uint8Array, origin: any): Promise<void> {
+export async function recordUpdate(roomId: string, update: Uint8Array, origin: YjsUpdateOrigin): Promise<void> {
   const state = recordingStates.get(roomId);
   if (!state) {
     // Recording not initialized for this room (shouldn't happen)
@@ -310,8 +310,10 @@ export async function isRecordingActive(roomId: string): Promise<boolean> {
 
 // ─── Spaces Upload ────────────────────────────────────────────────
 
-import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
+import { S3Client } from '@aws-sdk/client-s3';
+import { Upload } from '@aws-sdk/lib-storage';
 import { createGzip } from 'node:zlib';
+import { Readable } from 'node:stream';
 
 const s3 = new S3Client({
   region: config.spaces.region,
@@ -329,27 +331,27 @@ async function uploadRecordingSegment(
 ): Promise<{ key: string; size: number }> {
   const key = `recordings/${roomId}/segment_${segmentIndex.toString().padStart(4, '0')}.yjs.gz`;
 
-  // Compress with gzip
-  const compressed = await compressGzip(data);
+  // Stream gzip-compressed upload — avoids buffering the whole segment in
+  // memory and keeps the event loop free during the transfer.
+  const source = Readable.from([Buffer.from(data)]);
+  const gzip = createGzip();
 
-  await s3.send(new PutObjectCommand({
-    Bucket: config.spaces.bucket,
-    Key: key,
-    Body: compressed,
-    ContentType: 'application/gzip',
-    ContentEncoding: 'gzip',
-  }));
-
-  return { key, size: compressed.length };
-}
-
-async function compressGzip(data: Uint8Array): Promise<Uint8Array> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    const gzip = createGzip();
-    gzip.on('data', (chunk) => chunks.push(chunk));
-    gzip.on('end', () => resolve(Buffer.concat(chunks)));
-    gzip.on('error', reject);
-    gzip.end(Buffer.from(data));
+  const upload = new Upload({
+    client: s3,
+    params: {
+      Bucket: config.spaces.bucket,
+      Key: key,
+      Body: source.pipe(gzip),
+      ContentType: 'application/gzip',
+      ContentEncoding: 'gzip',
+    },
   });
+
+  // Manually track compressed size (Upload doesn't expose it directly)
+  let compressedSize = 0;
+  gzip.on('data', (chunk: Buffer) => { compressedSize += chunk.length; });
+
+  await upload.done();
+
+  return { key, size: compressedSize };
 }

@@ -11,6 +11,7 @@ import type { WebSocket } from 'ws';
 import * as Y from 'yjs';
 import { setupWSConnection, docs as yDocs } from 'y-websocket/bin/utils';
 import type { WSSharedDoc } from 'y-websocket/bin/utils';
+import type { AwarenessUser, YjsUpdateOrigin } from '@kodepad/shared';
 
 const yDocsMap = yDocs as Map<string, WSSharedDoc | Y.Doc>;
 import { supabase } from '../services/supabase.js';
@@ -201,7 +202,7 @@ async function getOrCreateRoomDoc(roomNanoid: string, roomInfo: RoomInfo): Promi
   }, 60_000);
 
   // Subscribe to updates to feed the spectator delay buffer AND recording
-  yDoc.on('update', (update: Uint8Array, origin: any) => {
+  yDoc.on('update', (update: Uint8Array, origin: YjsUpdateOrigin) => {
     if (spectatorDelay) {
       spectatorDelay.addUpdate(update);
     }
@@ -219,7 +220,7 @@ async function getOrCreateRoomDoc(roomNanoid: string, roomInfo: RoomInfo): Promi
   await initRecording(roomInfo.id, roomNanoid);
   state.flushInterval = setInterval(() => {
     flushRecordingBuffer(roomInfo.id);
-  }, 5000); // flush every 5 seconds
+  }, 5000); // flush every 5 seconds (matches recording service default)
 
   logger.info('Created new Yjs room doc', { room: roomNanoid });
   return yDoc;
@@ -253,7 +254,7 @@ export function handleYjsConnection(
     }
 
     // Attach user info for awareness
-    const awarenessUserInfo = {
+    const awarenessUserInfo: AwarenessUser = {
       name: user.username,
       color: user.color,
       avatar_url: user.avatarUrl,
