@@ -157,6 +157,7 @@ export function useRecording(roomNanoid: string) {
         // Download compressed segment via Spaces proxy
         const response = await fetch(`/api/v1/spaces/${seg.spaces_object_key}`);
         if (!response.ok) {
+          // eslint-disable-next-line no-console
           console.warn(`Failed to download segment ${seg.segment_index}`);
           continue;
         }
@@ -173,10 +174,12 @@ export function useRecording(roomNanoid: string) {
           try {
             Y.applyUpdate(doc, update);
           } catch (applyErr) {
+            // eslint-disable-next-line no-console
             console.warn(`Failed to apply Yjs update in segment ${seg.segment_index}:`, applyErr);
           }
         }
       } catch (err) {
+        // eslint-disable-next-line no-console
         console.warn(`Failed to process segment ${seg.segment_index}:`, err);
       }
     }

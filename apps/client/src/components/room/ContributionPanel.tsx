@@ -22,7 +22,7 @@ interface ContributionPanelProps {
 }
 
 export function ContributionPanel({
-  requests, loading, error, userRole, userId, hasPendingRequest,
+  requests, loading, error, userRole, userId: _userId, hasPendingRequest,
   onRequestToContribute, onApprove, onReject, onMerge, onLoadDiff,
 }: ContributionPanelProps) {
   const { isSignedIn } = useAuth();

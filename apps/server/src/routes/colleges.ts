@@ -29,6 +29,17 @@ router.post('/verify/request', requireAuth, async (req, res, next) => {
       return;
     }
 
+    // Per-user rate limit (5 OTP requests / hour) — prevents OTP email spraying
+    const reqAny = req as unknown as Record<string, unknown>;
+    const clerkId = (reqAny.user as { sub?: string })?.sub;
+    if (clerkId) {
+      const allowed = await collegeService.checkUserOtpLimit(clerkId);
+      if (!allowed) {
+        res.status(429).json({ success: false, error: { code: 'RATE_LIMITED', message: 'Too many verification requests. Please try again later.' } });
+        return;
+      }
+    }
+
     const result = await collegeService.requestVerification(email.toLowerCase().trim());
 
     if (!result.success) {

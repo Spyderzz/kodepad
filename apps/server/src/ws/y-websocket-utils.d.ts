@@ -15,7 +15,13 @@ declare module 'y-websocket/bin/utils' {
     gc?: boolean;
   }
 
-  export const docs: Map<string, Y.Doc>;
+  export class WSSharedDoc extends Y.Doc {
+    name: string;
+    conns: Map<WebSocket, Set<number>>;
+    awareness: import('y-protocols/awareness').Awareness;
+  }
+
+  export const docs: Map<string, WSSharedDoc>;
 
   export function setupWSConnection(
     conn: WebSocket,

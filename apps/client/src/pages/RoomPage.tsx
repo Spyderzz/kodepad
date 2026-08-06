@@ -1,7 +1,7 @@
 import { useState, useCallback, useEffect } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { useAuth } from '@clerk/clerk-react';
-import type { SpectatorState, SupportedLanguage, ExecutionResult, ContributionDiff } from '@kodepad/shared';
+import type { SpectatorState, SupportedLanguage, ExecutionResult } from '@kodepad/shared';
 import { useYjs } from '../hooks/useYjs';
 import { useAwareness, type RemoteUser } from '../hooks/useAwareness';
 import { useMultiFile } from '../hooks/useMultiFile';
@@ -320,7 +320,7 @@ export default function RoomPage() {
           </div>
 
           {sidebarTab === 'chat' && <ChatPanel nanoid={nanoid} />}
-          {sidebarTab === 'ai' && <AIPanel code={code} language={language} onInsertCode={handleAiInsertCode} />}
+          {sidebarTab === 'ai' && <AIPanel code={code} language={language} roomNanoid={nanoid} onInsertCode={handleAiInsertCode} />}
           {sidebarTab === 'contributions' && (
             <ContributionPanel
               requests={requests}

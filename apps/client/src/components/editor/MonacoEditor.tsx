@@ -106,8 +106,6 @@ interface MonacoEditorProps {
   aiCodeMarkers?: AiCodeMarker[];
 }
 
-// ─── Component ──────────────────────────────────────────────
-
 function MonacoEditor({
   yDoc,
   provider,
@@ -115,7 +113,7 @@ function MonacoEditor({
   readOnly = false,
   locks = [],
   remoteUsers = [],
-  filename = 'main',
+  filename: _filename = 'main',
   onCodeChange,
   enableGhostText = true,
   aiCodeMarkers,
@@ -165,10 +163,11 @@ function MonacoEditor({
     const model = editor.getModel();
     modelRef.current = model;
 
-    // Yjs binding
-    if (yDoc && provider) {
+    // Yjs binding (works with live WS provider or a read-only replay doc)
+    if (yDoc) {
       const ytext = yDoc.getText('code');
-      const binding = new MonacoBinding(ytext, model!, new Set(), provider.awareness);
+      const awareness = provider ? provider.awareness : undefined;
+      const binding = new MonacoBinding(ytext, model!, new Set(), awareness);
       bindingRef.current = binding;
     }
 
