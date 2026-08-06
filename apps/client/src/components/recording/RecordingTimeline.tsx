@@ -91,6 +91,9 @@ export function RecordingTimeline({ roomNanoid, onTimeChange }: RecordingTimelin
     );
   }
 
+  const recordingStartMs = meta.started_at ? new Date(meta.started_at).getTime() : 0;
+  const progressRatio = duration > 0 ? currentTime / duration : 0;
+
   return (
     <div className="bg-surface-900/60 border border-surface-800 rounded-xl p-4">
       <div className="flex items-center gap-4 mb-4">
@@ -130,15 +133,21 @@ export function RecordingTimeline({ roomNanoid, onTimeChange }: RecordingTimelin
       {/* Segment markers */}
       <div className="relative h-3 bg-surface-800 rounded-full overflow-hidden">
         {segments.map(seg => {
-          const startRatio = new Date(seg.start_timestamp).getTime() / duration;
-          const endRatio = new Date(seg.end_timestamp).getTime() / duration;
-          const widthRatio = Math.max(0, Math.min(1, endRatio - startRatio));
+          const startRatio = duration > 0
+            ? (new Date(seg.start_timestamp).getTime() - recordingStartMs) / duration
+            : 0;
+          const endRatio = duration > 0
+            ? (new Date(seg.end_timestamp).getTime() - recordingStartMs) / duration
+            : 0;
+          const clampedStartRatio = Math.max(0, Math.min(1, startRatio));
+          const clampedEndRatio = Math.max(0, Math.min(1, endRatio));
+          const widthRatio = Math.max(0, clampedEndRatio - clampedStartRatio);
           return (
             <div
               key={seg.segment_index}
               className="absolute top-0 bottom-0 bg-brand-500/40 border-x border-brand-500/60"
               style={{
-                left: `${startRatio * 100}%`,
+                left: `${clampedStartRatio * 100}%`,
                 width: `${widthRatio * 100}%`,
               }}
               title={`Segment ${seg.segment_index}: ${seg.update_count} updates`}
@@ -148,7 +157,7 @@ export function RecordingTimeline({ roomNanoid, onTimeChange }: RecordingTimelin
         {/* Progress bar */}
         <div
           className="absolute top-0 bottom-0 bg-brand-400/60 pointer-events-none"
-          style={{ width: `${(currentTime / duration) * 100}%` }}
+          style={{ width: `${progressRatio * 100}%` }}
         />
       </div>
     </div>
