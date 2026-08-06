@@ -3,6 +3,8 @@ import { useAuth, useUser } from '@clerk/clerk-react';
 import { useNavigate } from 'react-router-dom';
 import { apiPatch, apiDelete, apiGet } from '../services/api';
 import { CollegeVerification } from '../components/room/CollegeVerification';
+import { CollegeLeaderboard } from '../components/room/CollegeLeaderboard';
+import { CollegeEvents } from '../components/room/CollegeEvents';
 
 export default function ProfilePage() {
   const { isSignedIn, isLoaded } = useAuth();
@@ -15,6 +17,7 @@ export default function ProfilePage() {
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [verifiedCollege, setVerifiedCollege] = useState<{ id: string; name: string } | null>(null);
 
   useEffect(() => {
     if (isLoaded && !isSignedIn) {
@@ -62,7 +65,6 @@ export default function ProfilePage() {
     setDeleting(true);
     try {
       await apiDelete('/auth/me');
-      // Sign out will be handled by Clerk's session invalidation
       navigate('/');
     } catch (err) {
       setMessage({ type: 'error', text: (err as Error).message || 'Failed to delete account' });
@@ -74,99 +76,127 @@ export default function ProfilePage() {
   if (loading) {
     return (
       <div className="flex h-full items-center justify-center">
-        <div className="h-8 w-48 animate-pulse rounded bg-surface-800" />
+        <div className="skeleton h-8 w-48" />
       </div>
     );
   }
 
   return (
-    <div className="mx-auto max-w-lg px-4 py-12">
-      <h1 className="mb-6 text-2xl font-bold text-white">Profile</h1>
-
-      <div className="mb-6 flex items-center gap-4">
-        {user?.imageUrl && (
+    <div className="mx-auto max-w-lg px-4 py-10">
+      {/* ── Header ── */}
+      <div className="mb-8 flex items-center gap-4">
+        {user?.imageUrl ? (
           <img
             src={user.imageUrl}
             alt="Avatar"
-            className="h-16 w-16 rounded-full"
+            className="h-14 w-14 rounded-2xl border border-surface-700/60 object-cover"
           />
+        ) : (
+          <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-surface-800/60 border border-surface-700/60">
+            <span className="text-lg font-semibold text-surface-400">
+              {(user?.fullName ?? 'U')[0]}
+            </span>
+          </div>
         )}
         <div>
-          <p className="text-lg font-medium text-white">
+          <h1 className="text-xl font-bold tracking-tight text-white">
             {user?.fullName ?? 'User'}
-          </p>
-          <p className="text-sm text-surface-400">
+          </h1>
+          <p className="text-sm text-surface-500">
             {user?.primaryEmailAddress?.emailAddress ?? ''}
           </p>
         </div>
       </div>
 
+      {/* ── Message ── */}
       {message && (
-        <div className={`mb-4 rounded-lg p-3 text-sm ${
-          message.type === 'success' ? 'bg-green-900/20 text-green-400' : 'bg-red-900/20 text-red-400'
+        <div className={`mb-5 rounded-xl border px-4 py-3 text-sm ${
+          message.type === 'success'
+            ? 'border-success/20 bg-success/5 text-success'
+            : 'border-error/20 bg-error/5 text-error'
         }`}>
           {message.text}
         </div>
       )}
 
-      <form onSubmit={handleSave} className="mb-8 space-y-4">
-        <div>
-          <label className="mb-1.5 block text-sm font-medium text-surface-300">
-            Display Name
-          </label>
-          <input
-            type="text"
-            value={displayName}
-            onChange={(e) => setDisplayName(e.target.value)}
-            className="w-full rounded-lg border border-surface-700 bg-surface-900 px-3 py-2 text-white placeholder-surface-500 focus:border-brand-500 focus:outline-none transition-colors"
-          />
-        </div>
-
-        <div>
-          <label className="mb-1.5 block text-sm font-medium text-surface-300">
-            Username
-          </label>
-          <input
-            type="text"
-            value={username}
-            onChange={(e) => setUsername(e.target.value)}
-            className="w-full rounded-lg border border-surface-700 bg-surface-900 px-3 py-2 text-white placeholder-surface-500 focus:border-brand-500 focus:outline-none transition-colors"
-          />
-        </div>
-
-        <button
-          type="submit"
-          disabled={saving}
-          className="w-full rounded-lg bg-brand-600 px-4 py-2 font-medium text-white hover:bg-brand-500 disabled:opacity-50 transition-colors"
-        >
-          {saving ? 'Saving...' : 'Save Changes'}
-        </button>
-      </form>
-
-      {/* College Verification */}
-      <div className="mb-8">
-        <CollegeVerification />
+      {/* ── Edit Profile ── */}
+      <div className="mb-6 rounded-2xl border border-surface-800/60 bg-surface-900/60 p-5">
+        <h2 className="mb-4 text-sm font-semibold text-white">Edit Profile</h2>
+        <form onSubmit={handleSave} className="space-y-4">
+          <div>
+            <label className="mb-1.5 block text-xs font-medium text-surface-400">
+              Display Name
+            </label>
+            <input
+              type="text"
+              value={displayName}
+              onChange={(e) => setDisplayName(e.target.value)}
+              className="w-full rounded-xl border border-surface-700/60 bg-surface-800/60 px-3.5 py-2 text-sm text-white placeholder-surface-500 outline-none transition-colors focus:border-brand-500/50 focus:ring-1 focus:ring-brand-500/30"
+            />
+          </div>
+          <div>
+            <label className="mb-1.5 block text-xs font-medium text-surface-400">
+              Username
+            </label>
+            <input
+              type="text"
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              className="w-full rounded-xl border border-surface-700/60 bg-surface-800/60 px-3.5 py-2 text-sm text-white placeholder-surface-500 outline-none transition-colors focus:border-brand-500/50 focus:ring-1 focus:ring-brand-500/30"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={saving}
+            className="flex w-full items-center justify-center gap-2 rounded-xl bg-brand-600 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-500 disabled:opacity-50 transition-all active:scale-[0.98]"
+          >
+            {saving ? 'Saving...' : 'Save Changes'}
+          </button>
+        </form>
       </div>
 
-      {/* Data Export */}
-      <div className="mb-8 rounded-lg border border-surface-800 p-4">
-        <h2 className="mb-2 text-sm font-medium text-white">Data Export</h2>
-        <p className="mb-3 text-xs text-surface-400">
+      {/* ── College Verification ── */}
+      <div className="mb-6">
+        <CollegeVerification onStatusChange={(s) => setVerifiedCollege(
+          s?.isVerified && s.college ? { id: s.college.id, name: s.college.name } : null
+        )} />
+      </div>
+
+      {/* ── My College (Leaderboard + Events) ── */}
+      {verifiedCollege && (
+        <div className="mb-6 space-y-6">
+          <div className="rounded-2xl border border-surface-800/60 bg-surface-900/60 p-5">
+            <div className="mb-4 flex items-center gap-2">
+              <span className="text-lg">🎓</span>
+              <h2 className="text-sm font-semibold text-white">My College — {verifiedCollege.name}</h2>
+            </div>
+            <CollegeLeaderboard collegeId={verifiedCollege.id} />
+          </div>
+          <div className="rounded-2xl border border-surface-800/60 bg-surface-900/60 p-5">
+            <CollegeEvents collegeId={verifiedCollege.id} />
+          </div>
+        </div>
+      )}
+
+      {/* ── Data Export ── */}
+      <div className="mb-6 rounded-2xl border border-surface-800/60 bg-surface-900/60 p-5">
+        <h2 className="mb-2 text-sm font-semibold text-white">Data Export</h2>
+        <p className="mb-4 text-xs leading-relaxed text-surface-500">
           Download all your Kodepad data as a JSON file.
         </p>
         <button
           type="button"
           onClick={handleDataExport}
-          className="rounded bg-surface-800 px-3 py-1.5 text-xs text-surface-300 hover:bg-surface-700 hover:text-white transition-colors"
+          className="rounded-xl bg-surface-800/80 px-4 py-2 text-xs font-medium text-surface-300 hover:bg-surface-700/80 hover:text-white transition-colors"
         >
           Export My Data
         </button>
       </div>
 
-      {/* Danger Zone */}
-      <div className="rounded-lg border border-red-900/50 p-4">
-        <h2 className="mb-2 text-sm font-medium text-red-400">Danger Zone</h2>
-        <p className="mb-3 text-xs text-surface-400">
+      {/* ── Danger Zone ── */}
+      <div className="rounded-2xl border border-error/15 bg-error/[0.02] p-5">
+        <h2 className="mb-2 text-sm font-semibold text-error">Danger Zone</h2>
+        <p className="mb-4 text-xs leading-relaxed text-surface-500">
           Permanently delete your account and all associated data. This action cannot be undone.
         </p>
 
@@ -174,28 +204,28 @@ export default function ProfilePage() {
           <button
             type="button"
             onClick={() => setShowDeleteConfirm(true)}
-            className="rounded bg-red-900/30 px-3 py-1.5 text-xs text-red-400 hover:bg-red-900/50 transition-colors"
+            className="rounded-xl bg-error/10 border border-error/20 px-4 py-2 text-xs font-medium text-error hover:bg-error/20 transition-colors"
           >
             Delete Account
           </button>
         ) : (
-          <div className="space-y-2">
-            <p className="text-xs text-red-400">
-              Are you sure? This will delete all your rooms, messages, and data.
+          <div className="space-y-3">
+            <p className="text-xs leading-relaxed text-error">
+              Are you sure? This will permanently delete all your rooms, messages, and data.
             </p>
             <div className="flex gap-2">
               <button
                 type="button"
                 onClick={handleDeleteAccount}
                 disabled={deleting}
-                className="rounded bg-red-600 px-3 py-1.5 text-xs text-white hover:bg-red-500 disabled:opacity-50 transition-colors"
+                className="flex items-center gap-1.5 rounded-xl bg-error px-4 py-2 text-xs font-semibold text-white hover:bg-error/80 disabled:opacity-50 transition-all"
               >
                 {deleting ? 'Deleting...' : 'Yes, Delete Everything'}
               </button>
               <button
                 type="button"
                 onClick={() => setShowDeleteConfirm(false)}
-                className="rounded bg-surface-800 px-3 py-1.5 text-xs text-surface-300 hover:bg-surface-700 transition-colors"
+                className="rounded-xl bg-surface-800/80 px-4 py-2 text-xs font-medium text-surface-300 hover:bg-surface-700/80 hover:text-white transition-colors"
               >
                 Cancel
               </button>

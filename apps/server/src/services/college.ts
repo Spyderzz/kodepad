@@ -244,6 +244,169 @@ export async function confirmVerification(
 }
 
 /**
+ * Register an institution via DNS TXT record verification.
+ * Admin sets a DNS TXT record on their domain, we verify it exists.
+ */
+export async function registerInstitution(
+  domain: string,
+  institutionName: string,
+  adminEmail: string,
+): Promise<{
+  success: boolean;
+  message: string;
+  college?: College;
+}> {
+  const cleanDomain = domain.toLowerCase().trim().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+  const kodepadDomain = 'kodepad.dev';
+
+  // Verify the domain has a DNS TXT record containing the verification token
+  const verificationToken = `kodepad-verify=${cleanDomain.replace(/\./g, '-')}`;
+
+  try {
+    // Use DNS resolution via Node's dns module
+    const dns = await import('node:dns');
+    const records = await new Promise<string[]>((resolve, reject) => {
+      dns.resolveTxt(cleanDomain, (err, addresses) => {
+        if (err) reject(err);
+        else resolve(addresses.flat());
+      });
+    });
+
+    const hasToken = records.some((r) => r.includes(verificationToken));
+    if (!hasToken) {
+      return {
+        success: false,
+        message: `DNS TXT record not found. Please add the following TXT record to your domain:\n\nName: @\nValue: ${verificationToken}\n\nThen try again.`,
+      };
+    }
+  } catch (err) {
+    return {
+      success: false,
+      message: `Could not verify DNS records for ${cleanDomain}. Ensure the domain exists and has DNS configured.`,
+    };
+  }
+
+  // Check if domain already registered
+  const { data: existing } = await supabase
+    .from('colleges')
+    .select('id, status')
+    .eq('domain', cleanDomain)
+    .maybeSingle();
+
+  if (existing) {
+    if (existing.status === 'active') {
+      return { success: false, message: 'This institution is already registered.' };
+    }
+    if (existing.status === 'pending') {
+      return { success: false, message: 'Registration for this domain is already pending review.' };
+    }
+    // Rejected — re-register
+  }
+
+  // Create college with 'pending' status (admin must approve)
+  const { data: college, error } = await supabase
+    .from('colleges')
+    .upsert({
+      name: institutionName,
+      domain: cleanDomain,
+      status: 'pending',
+    }, { onConflict: 'domain' })
+    .select()
+    .single();
+
+  if (error || !college) {
+    return { success: false, message: 'Failed to register institution. Please try again.' };
+  }
+
+  return {
+    success: true,
+    message: `Institution registered successfully! Your registration is pending admin approval. You will be notified at ${adminEmail} once approved.`,
+    college,
+  };
+}
+
+/**
+ * Get all colleges with pending status (admin only).
+ */
+export async function getPendingColleges(): Promise<College[]> {
+  const { data } = await supabase
+    .from('colleges')
+    .select('*')
+    .eq('status', 'pending')
+    .order('created_at', { ascending: false });
+
+  return data ?? [];
+}
+
+/**
+ * Approve a college registration (admin only).
+ */
+export async function approveCollege(
+  collegeId: string,
+): Promise<{ success: boolean; message: string; college?: College }> {
+  const { data: college, error: fetchError } = await supabase
+    .from('colleges')
+    .select('*')
+    .eq('id', collegeId)
+    .single();
+
+  if (fetchError || !college) {
+    return { success: false, message: 'College not found.' };
+  }
+
+  if (college.status === 'active') {
+    return { success: false, message: 'College is already active.' };
+  }
+
+  const { data, error } = await supabase
+    .from('colleges')
+    .update({ status: 'active' })
+    .eq('id', collegeId)
+    .select()
+    .single();
+
+  if (error || !data) {
+    return { success: false, message: 'Failed to approve college.' };
+  }
+
+  return { success: true, message: 'College approved successfully.', college: data };
+}
+
+/**
+ * Reject a college registration (admin only).
+ */
+export async function rejectCollege(
+  collegeId: string,
+  reason?: string,
+): Promise<{ success: boolean; message: string }> {
+  const { data: college } = await supabase
+    .from('colleges')
+    .select('id, status')
+    .eq('id', collegeId)
+    .single();
+
+  if (!college) {
+    return { success: false, message: 'College not found.' };
+  }
+
+  if (college.status === 'rejected') {
+    return { success: false, message: 'College is already rejected.' };
+  }
+
+  // Store rejection reason in metadata if provided
+  const { error } = await supabase
+    .from('colleges')
+    .update({ status: 'rejected' })
+    .eq('id', collegeId);
+
+  if (error) {
+    return { success: false, message: 'Failed to reject college.' };
+  }
+
+  return { success: true, message: reason ? `College rejected: ${reason}` : 'College rejected.' };
+}
+
+/**
  * Get verification status for the current user.
  */
 export async function getVerificationStatus(userId: string): Promise<{

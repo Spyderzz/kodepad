@@ -9,7 +9,7 @@
 import type { IncomingMessage } from 'node:http';
 import type { WebSocket } from 'ws';
 import * as Y from 'yjs';
-import { setupWSConnection } from 'y-websocket/bin/utils.js';
+import { setupWSConnection, docs as yDocs } from 'y-websocket/bin/utils';
 import { verifyToken } from '../services/clerk.js';
 import { supabase } from '../services/supabase.js';
 import { getOrCreateShadowDoc } from '../services/contributions.js';
@@ -89,23 +89,25 @@ export async function handleShadowConnection(
     // Get or create shadow YDoc
     let shadowDoc = shadowDocs.get(requestId);
     if (!shadowDoc) {
-      shadowDoc = await getOrCreateShadowDoc(roomNanoid, requestId);
-      if (!shadowDoc) {
+      const createdDoc = await getOrCreateShadowDoc(roomNanoid, requestId);
+      if (!createdDoc) {
         ws.close(4004, 'Shadow document has expired');
         return;
       }
-      shadowDocs.set(requestId, shadowDoc);
+      shadowDocs.set(requestId, createdDoc);
+      shadowDoc = createdDoc;
     }
 
-    // Register with y-websocket and clean up on disconnect
-    const wsConn = ws as unknown as Parameters<typeof setupWSConnection>[0];
+    // Register with y-websocket docs map so setupWSConnection uses our shadowDoc
+    yDocs.set(requestId, shadowDoc);
 
     // Setup WS connection with the shadow doc
+    const wsConn = ws as unknown as Parameters<typeof setupWSConnection>[0];
     setupWSConnection(wsConn, req, { gc: true });
 
     ws.on('close', () => {
       // Don't destroy the shadow doc — it persists in Redis
-      // Only clean up if no more clients
+      // Only clean up if no more clients (could track ref count)
       logger.debug('Shadow WS disconnected', { request_id: requestId, user: username });
     });
 

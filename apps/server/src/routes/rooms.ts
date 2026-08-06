@@ -195,6 +195,24 @@ router.post('/', requireAuth, async (req, res, next) => {
       // Non-fatal — room still exists
     }
 
+    // Record college leaderboard activity for college room creation
+    if (room.room_type === 'college') {
+      try {
+        const { data: membership } = await supabase
+          .from('college_members')
+          .select('college_id')
+          .eq('user_id', dbUserId)
+          .maybeSingle();
+
+        if (membership?.college_id) {
+          const { recordCollegeActivity } = await import('../services/discovery.js');
+          await recordCollegeActivity(membership.college_id, dbUserId, 'room_create', 10);
+        }
+      } catch (collegeErr) {
+        logger.debug('Could not record college activity for room creation', { error: (collegeErr as Error).message });
+      }
+    }
+
     res.status(201).json({ success: true, data: room });
   } catch (err: unknown) {
     const e = err as { statusCode?: number; code?: string; message?: string };
@@ -481,6 +499,52 @@ router.post('/:nanoid/join', optionalAuth, async (req, res, next) => {
       dbUserId = await resolveDbUserId(clerkId);
     }
 
+    // College room scope enforcement: joining user must belong to the same college
+    if (room.room_type === 'college') {
+      // Find the owner's college membership
+      const { data: ownerMembership } = await supabase
+        .from('college_members')
+        .select('college_id')
+        .eq('user_id', room.owner_id)
+        .maybeSingle();
+
+      if (!ownerMembership) {
+        res.status(403).json({
+          success: false,
+          error: { code: 'COLLEGE_NOT_CONFIGURED', message: 'This college room is not properly configured' },
+        });
+        return;
+      }
+
+      // Anonymous users cannot join college rooms
+      if (!clerkId || !dbUserId) {
+        res.status(403).json({
+          success: false,
+          error: { code: 'COLLEGE_ROOM', message: 'You must be signed in and verified at this college to join' },
+        });
+        return;
+      }
+
+      // Check if joining user is a member of the same college
+      const { data: joiningMembership } = await supabase
+        .from('college_members')
+        .select('id')
+        .eq('college_id', ownerMembership.college_id)
+        .eq('user_id', dbUserId)
+        .maybeSingle();
+
+      if (!joiningMembership) {
+        res.status(403).json({
+          success: false,
+          error: {
+            code: 'COLLEGE_REQUIRED',
+            message: 'This room is restricted to verified college members. Verify your college email to join.',
+          },
+        });
+        return;
+      }
+    }
+
     // Check for banned status (only for authenticated users)
     if (dbUserId && clerkId) {
       const role = await getMemberRole(room.id, dbUserId);
@@ -604,6 +668,24 @@ router.post('/:nanoid/join', optionalAuth, async (req, res, next) => {
         error: { code: 'JOIN_FAILED', message: 'Failed to join room' },
       });
       return;
+    }
+
+    // Record college leaderboard activity for joining a college room
+    if (room.room_type === 'college') {
+      try {
+        const { data: membership } = await supabase
+          .from('college_members')
+          .select('college_id')
+          .eq('user_id', dbUserId)
+          .maybeSingle();
+
+        if (membership?.college_id) {
+          const { recordCollegeActivity } = await import('../services/discovery.js');
+          await recordCollegeActivity(membership.college_id, dbUserId, 'room_join', 2);
+        }
+      } catch (collegeErr) {
+        logger.debug('Could not record college activity for room join', { error: (collegeErr as Error).message });
+      }
     }
 
     res.status(201).json({ success: true, data: room });

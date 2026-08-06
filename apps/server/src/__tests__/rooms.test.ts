@@ -26,6 +26,10 @@ vi.mock('../lib/config.js', () => ({
     redis: { url: 'redis://localhost:6379' },
     judge0: { url: 'http://localhost:2358', auth_token: 'test', rate_limit_per_min: 10, timeout: 30000 },
     groq: { api_key: 'test', model: 'test', rate_limit_per_min: 20 },
+    resend: { api_key: 're_test' },
+    gemini: { api_key: 'test', free_model: 'gemini-2.0-flash', pro_model: 'gemini-2.0-pro', rate_limit_per_min: 30 },
+    admin: { clerk_ids: [] },
+    spaces: { region: 'nyc3', bucket: 'test', access_key: '', secret_key: '', cdn_url: '' },
   },
 }));
 
@@ -410,7 +414,17 @@ describe('Room System — HTTP Integration', () => {
 
     it('PATCH /:nanoid — 403 for non-owner', async () => {
       const { verifyToken } = await import('../services/clerk.js');
-      (vi.mocked(verifyToken)).mockResolvedValueOnce({ sub: 'clerk_other', email: 'other@test.com' });
+      (vi.mocked(verifyToken)).mockResolvedValueOnce({
+        sub: 'clerk_other',
+        email: 'other@test.com',
+        __raw: '{}',
+        iss: 'https://test.clerk.accounts.dev',
+        sid: 'sess_1',
+        nbf: 0,
+        iat: 0,
+        exp: 9999999999,
+        aud: 'test',
+      });
 
       makeDb([
         { data: mockRoom, error: null },

@@ -50,7 +50,7 @@ async function getMemberRole(roomId: string, dbUserId: string): Promise<string |
  */
 router.get('/:nanoid/vfs/tree', optionalAuth, async (req, res, next) => {
   try {
-    const nanoid = req.params.nanoid;
+    const nanoid = req.params.nanoid as string;
     const room = await findRoomByNanoid(nanoid);
     if (!room) {
       res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Room not found' } });
@@ -85,7 +85,7 @@ router.get('/:nanoid/vfs/tree', optionalAuth, async (req, res, next) => {
  */
 router.post('/:nanoid/vfs/files', requireAuth, async (req, res, next) => {
   try {
-    const nanoid = req.params.nanoid;
+    const nanoid = req.params.nanoid as string;
     const room = await findRoomByNanoid(nanoid);
     if (!room) {
       res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Room not found' } });
@@ -168,7 +168,7 @@ router.post('/:nanoid/vfs/files', requireAuth, async (req, res, next) => {
  */
 router.delete('/:nanoid/vfs/files/*', requireAuth, async (req, res, next) => {
   try {
-    const nanoid = req.params.nanoid;
+    const nanoid = req.params.nanoid as string;
     const room = await findRoomByNanoid(nanoid);
     if (!room) {
       res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Room not found' } });

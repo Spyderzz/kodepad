@@ -1,37 +1,47 @@
 import { useState, useCallback, useEffect } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { useAuth } from '@clerk/clerk-react';
-import type { SpectatorState, SupportedLanguage } from '@kodepad/shared';
+import type { SpectatorState, SupportedLanguage, ExecutionResult, ContributionDiff } from '@kodepad/shared';
 import { useYjs } from '../hooks/useYjs';
-import { useAwareness } from '../hooks/useAwareness';
+import { useAwareness, type RemoteUser } from '../hooks/useAwareness';
 import { useMultiFile } from '../hooks/useMultiFile';
 import { useContributions } from '../hooks/useContributions';
 import MonacoEditor from '../components/editor/MonacoEditor';
 import { FileTree } from '../components/editor/FileTree';
 import { FileTabs } from '../components/editor/FileTabs';
 import { RunButton } from '../components/execution/RunButton';
+import { LanguageSelector } from '../components/execution/LanguageSelector';
 import { ExecutionPanel } from '../components/execution/ExecutionPanel';
+import { RecordingTimeline } from '../components/recording/RecordingTimeline';
 import { ChatPanel } from '../components/chat/ChatPanel';
 import { ContributionPanel } from '../components/room/ContributionPanel';
 import { AIPanel } from '../components/ai/AIPanel';
 import { GitHubImport } from '../components/room/GitHubImport';
 import { executeCode } from '../services/execute';
-import type { ContributionDiff } from '@kodepad/shared';
 
 type SidebarTab = 'chat' | 'ai' | 'contributions' | 'settings';
 
+const SIDEBAR_TABS: Array<{ key: SidebarTab; label: string; icon: string }> = [
+  { key: 'chat', label: 'Chat', icon: '💬' },
+  { key: 'ai', label: 'AI', icon: '✦' },
+  { key: 'contributions', label: 'Contrib', icon: '◈' },
+  { key: 'settings', label: 'Settings', icon: '⚙' },
+];
+
+// ─── Skeleton ─────────────────────────────────────────────────
+
 function RoomPageSkeleton() {
   return (
-    <div className="flex h-full animate-pulse">
-      <div className="flex-1 bg-surface-900 p-4">
-        <div className="mb-3 h-8 w-full rounded bg-surface-800" />
-        <div className="h-[calc(100%-3rem)] rounded bg-surface-800" />
+    <div className="flex h-full">
+      <div className="flex-1 bg-surface-950 p-4">
+        <div className="skeleton mb-3 h-9 w-full" />
+        <div className="skeleton h-[calc(100%-3rem)]" />
       </div>
-      <div className="w-80 border-l border-surface-800 bg-surface-900 p-4">
-        <div className="mb-4 h-8 w-full rounded bg-surface-800" />
+      <div className="w-80 border-l border-surface-800/60 bg-surface-950 p-4">
+        <div className="skeleton mb-4 h-9 w-full" />
         <div className="space-y-3">
           {Array.from({ length: 5 }).map((_, i) => (
-            <div key={i} className="h-12 rounded bg-surface-800" />
+            <div key={i} className="skeleton h-12" />
           ))}
         </div>
       </div>
@@ -39,13 +49,23 @@ function RoomPageSkeleton() {
   );
 }
 
+// ─── Sub-components ────────────────────────────────────────────
+
 function DelayIndicator({ state }: { state: SpectatorState }) {
-  const progress = state.total_delay_ms > 0 ? 1 - (state.remaining_ms / state.total_delay_ms) : 0;
+  const progress = state.total_delay_ms > 0
+    ? 1 - (state.remaining_ms / state.total_delay_ms)
+    : 0;
   return (
-    <div className="flex items-center gap-2 rounded-md bg-amber-900/30 px-3 py-1.5 text-xs text-amber-400">
-      <svg className="h-4 w-4" viewBox="0 0 16 16" fill="none">
+    <div className="flex items-center gap-1.5 rounded-lg bg-warning/10 px-2.5 py-1 text-[10px] font-medium text-warning">
+      <svg className="h-3.5 w-3.5" viewBox="0 0 16 16" fill="none">
         <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="2" opacity="0.3" />
-        <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="2" strokeDasharray={`${progress * 37.7} ${(1 - progress) * 37.7}`} strokeLinecap="round" transform="rotate(-90 8 8)" />
+        <circle
+          cx="8" cy="8" r="6"
+          stroke="currentColor" strokeWidth="2"
+          strokeDasharray={`${progress * 37.7} ${(1 - progress) * 37.7}`}
+          strokeLinecap="round"
+          transform="rotate(-90 8 8)"
+        />
       </svg>
       <span>Live +{state.delay_seconds}s</span>
     </div>
@@ -54,64 +74,146 @@ function DelayIndicator({ state }: { state: SpectatorState }) {
 
 function SignUpCtaBadge() {
   return (
-    <Link to="/sign-up" className="rounded-md border border-brand-700/50 bg-brand-900/20 px-2.5 py-1 text-xs text-brand-300 hover:bg-brand-900/40 hover:text-brand-200 transition-colors">Sign up to edit</Link>
+    <Link
+      to="/sign-up"
+      className="rounded-lg border border-brand-700/30 bg-brand-500/5 px-2.5 py-1 text-[10px] font-medium text-brand-300 hover:bg-brand-500/10 transition-colors"
+    >
+      Sign up to edit
+    </Link>
   );
 }
+
+function RemoteUserAvatars({ users }: { users: RemoteUser[] }) {
+  return (
+    <div className="hidden items-center gap-1 md:flex">
+      <span className="mr-0.5 text-[10px] text-surface-600">{users.length}</span>
+      <div className="flex -space-x-1.5">
+        {users.slice(0, 4).map((u) => (
+          <div
+            key={u.id}
+            className="h-5 w-5 rounded-full border-2 border-surface-950 ring-1 ring-white/10"
+            style={{ backgroundColor: u.color }}
+            title={u.name}
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ─── Main RoomPage ────────────────────────────────────────────
 
 export default function RoomPage() {
   const { nanoid } = useParams<{ nanoid: string }>();
   const { isSignedIn, isLoaded } = useAuth();
-  const [loading] = useState(false);
-  const [error] = useState<string | null>(null);
   const [isSpectator] = useState(false);
+  const sidebarBadgeTab = 'contributions' as SidebarTab;
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('chat');
   const [fileTreeCollapsed, setFileTreeCollapsed] = useState(false);
-  const [spectatorState] = useState<SpectatorState>({ delay_seconds: 7, is_live: false, remaining_ms: 7000, total_delay_ms: 7000 });
+  const [spectatorState] = useState<SpectatorState>({
+    delay_seconds: 7, is_live: false, remaining_ms: 7000, total_delay_ms: 7000,
+  });
 
   // Yjs
-  const { doc, provider, ytext, awareness, isConnected: yjsConnected, isSynced: yjsSynced } = useYjs({ nanoid: nanoid ?? '' });
+  const { doc, provider, ytext, awareness, isConnected: yjsConnected, isSynced: yjsSynced } = useYjs({
+    nanoid: nanoid ?? '',
+  });
   const { remoteUsers } = useAwareness(awareness);
 
   // Multi-file VFS
-  const { files, currentFile, openFile, closeFile, createFile, deleteFile, setCurrentFile, getYText } = useMultiFile({ nanoid, yDoc: doc });
+  const { files, currentFile, openFile, closeFile, createFile, deleteFile, setCurrentFile, getYText } = useMultiFile({
+    nanoid, yDoc: doc,
+  });
 
   // Contributions
-  const { requests, loading: contribLoading, error: contribError, hasPendingRequest, requestToContribute, approveRequest, rejectRequest, mergeRequest, loadDiff } = useContributions({ nanoid });
+  const {
+    requests, loading: contribLoading, error: contribError,
+    hasPendingRequest, requestToContribute, approveRequest,
+    rejectRequest, mergeRequest, loadDiff,
+  } = useContributions({ nanoid });
 
-  // Current language from VFS or default
+  // Language
   const currentVfsFile = files.find((f) => f.path === currentFile);
   const language = (currentVfsFile?.language ?? 'python') as SupportedLanguage;
-
-  // Get code from current file's YText or fallback
   const code = (currentFile && doc ? getYText(currentFile).toString() : ytext?.toString()) ?? '';
+
+  // AI code markers state (for amber gutter)
+  const [aiCodeMarkers, setAiCodeMarkers] = useState<Array<{
+    code: string;
+    startLineNumber: number;
+    endLineNumber: number;
+    generatedAt: string;
+  }>>([]);
+
+  const handleAiInsertCode = useCallback((insertedCode: string) => {
+    // Line count from the code snippet — we don't know exactly where it lands
+    // but we can mark the editor area as AI-touched
+    const lines = insertedCode.split('\n').length;
+    setAiCodeMarkers((prev) => [
+      ...prev,
+      {
+        code: insertedCode.slice(0, 80) + (insertedCode.length > 80 ? '...' : ''),
+        startLineNumber: 1, // The editor handles dynamic position tracking
+        endLineNumber: Math.max(1, lines),
+        generatedAt: new Date().toISOString(),
+      },
+    ]);
+  }, []);
 
   // Execution
   const [isRunning, setIsRunning] = useState(false);
-  const [execResult, setExecResult] = useState<{ stdout: string; stderr: string; exit_code: number; time: string; memory: string; status: string } | null>(null);
+  const [execResult, setExecResult] = useState<ExecutionResult | null>(null);
   const [execError, setExecError] = useState<string | null>(null);
 
   const handleRun = useCallback(async () => {
     if (isRunning) return;
-    setIsRunning(true); setExecError(null); setExecResult(null);
+    setIsRunning(true);
+    setExecError(null);
+    setExecResult(null);
     try {
-      const result = await executeCode(language, code);
+      const result = await executeCode(language, code, undefined, nanoid);
       setExecResult(result);
     } catch (err) {
       setExecError((err as Error).message || 'Execution failed');
-    } finally { setIsRunning(false); }
-  }, [language, code, isRunning]);
+    } finally {
+      setIsRunning(false);
+    }
+  }, [language, code, isRunning, nanoid]);
 
+  // Ctrl+Enter to run
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); handleRun(); }
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        handleRun();
+      }
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
   }, [handleRun]);
 
-  // Resolve user role for contribution panel
   const userRole = isSpectator ? 'spectator' : isSignedIn ? 'owner' : null;
-  const userId = null; // would come from auth context
+  const userId = null;
+
+  // ─── Error State ──────────────────────────────────────────
+
+  if (!nanoid) {
+    return (
+      <div className="flex h-full items-center justify-center">
+        <div className="text-center">
+          <p className="text-sm text-surface-500">No room specified</p>
+          <Link to="/" className="mt-3 inline-flex items-center gap-1.5 text-xs text-brand-400 hover:text-brand-300 transition-colors">
+            Back to home
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  // ─── Loading State ────────────────────────────────────────
+
+  const [loading] = useState(false);
+  const [error] = useState<string | null>(null);
 
   if (loading) return <RoomPageSkeleton />;
 
@@ -119,20 +221,11 @@ export default function RoomPage() {
     return (
       <div className="flex h-full items-center justify-center">
         <div className="text-center">
-          <p className="mb-2 text-lg text-red-400">{error}</p>
-          <p className="text-sm text-surface-500">Room not found or unavailable</p>
-          <Link to="/" className="mt-4 inline-block text-brand-400 hover:text-brand-300 transition-colors">Back to home</Link>
-        </div>
-      </div>
-    );
-  }
-
-  if (!nanoid) {
-    return (
-      <div className="flex h-full items-center justify-center">
-        <div className="text-center">
-          <p className="text-surface-400">No room specified</p>
-          <Link to="/" className="mt-2 inline-block text-brand-400 hover:text-brand-300 transition-colors">Back to home</Link>
+          <p className="mb-1 text-sm font-medium text-error">{error}</p>
+          <p className="mb-4 text-xs text-surface-500">Room not found or unavailable</p>
+          <Link to="/" className="inline-flex items-center gap-1.5 text-xs text-brand-400 hover:text-brand-300 transition-colors">
+            Back to home
+          </Link>
         </div>
       </div>
     );
@@ -140,31 +233,36 @@ export default function RoomPage() {
 
   return (
     <div className="flex h-full flex-col">
-      {/* Top Bar */}
-      <div className="flex h-12 items-center justify-between border-b border-surface-800 bg-surface-900 px-3">
+      {/* ─── Top Bar ─────────────────────────────────────── */}
+      <div className="flex h-11 items-center justify-between border-b border-surface-800/60 bg-surface-950/90 backdrop-blur-sm px-3">
         <div className="flex items-center gap-3">
-          <span className="text-sm font-medium text-white">room: {nanoid.slice(0, 8)}</span>
+          <span className="text-sm font-medium text-white font-mono">
+            ~/{nanoid.slice(0, 8)}
+          </span>
+          <LanguageSelector
+            value={language}
+            onChange={() => {}}
+            disabled
+          />
         </div>
+
         <div className="flex items-center gap-2">
           {isLoaded && !isSignedIn && <SignUpCtaBadge />}
           {isSpectator && <DelayIndicator state={spectatorState} />}
-          {remoteUsers.length > 0 && (
-            <div className="hidden items-center gap-1 md:flex">
-              <span className="mr-1 text-xs text-surface-500">{remoteUsers.length}</span>
-              {remoteUsers.slice(0, 3).map((u) => (
-                <div key={u.id} className="h-5 w-5 rounded-full" style={{ backgroundColor: u.color }} title={u.name} />
-              ))}
-            </div>
-          )}
+          <RemoteUserAvatars users={remoteUsers} />
           <RunButton onRun={handleRun} isRunning={isRunning} />
-          <div className={`h-2 w-2 rounded-full ${yjsConnected ? 'bg-green-500' : yjsSynced ? 'bg-amber-500' : 'bg-red-500'}`}
-            title={yjsConnected ? 'Connected' : yjsSynced ? 'Syncing...' : 'Disconnected'} />
+          <div
+            className={`h-2 w-2 rounded-full ${
+              yjsConnected ? 'bg-success' : yjsSynced ? 'bg-warning' : 'bg-error'
+            }`}
+            title={yjsConnected ? 'Connected' : yjsSynced ? 'Syncing...' : 'Disconnected'}
+          />
         </div>
       </div>
 
-      {/* Main Layout */}
+      {/* ─── Main Layout ───────────────────────────────── */}
       <div className="flex flex-1 overflow-hidden">
-        {/* File Tree Sidebar */}
+        {/* File Tree */}
         <FileTree
           files={files}
           currentFile={currentFile}
@@ -177,10 +275,12 @@ export default function RoomPage() {
 
         {/* Editor Area */}
         <div className="flex flex-1 flex-col">
-          {/* File Tabs */}
-          <FileTabs files={files} currentFile={currentFile} onSelect={setCurrentFile} onClose={closeFile} />
-
-          {/* Monaco Editor */}
+          <FileTabs
+            files={files}
+            currentFile={currentFile}
+            onSelect={setCurrentFile}
+            onClose={closeFile}
+          />
           <MonacoEditor
             yDoc={doc}
             provider={provider}
@@ -189,29 +289,38 @@ export default function RoomPage() {
             locks={[]}
             remoteUsers={remoteUsers}
             filename={(currentVfsFile?.path.split('/').pop()) ?? 'main.py'}
-            onCodeChange={() => {}}
+            aiCodeMarkers={aiCodeMarkers}
           />
         </div>
 
-        {/* Right Sidebar — Tabbed */}
-        <div className="flex w-80 flex-col border-l border-surface-800">
-          {/* Sidebar Tabs */}
-          <div className="flex h-9 border-b border-surface-800">
-            {(['chat', 'ai', 'contributions', 'settings'] as SidebarTab[]).map((tab) => (
-              <button
-                key={tab}
-                onClick={() => setSidebarTab(tab)}
-                className={`flex-1 text-[10px] font-medium uppercase tracking-wider transition-colors ${
-                  sidebarTab === tab ? 'border-b-2 border-brand-500 text-white bg-surface-800' : 'text-surface-500 hover:text-surface-300 hover:bg-surface-800/50'
-                }`}
-              >
-                {tab === 'chat' ? 'Chat' : tab === 'ai' ? 'AI' : tab === 'contributions' ? 'Contrib' : 'Settings'}
-              </button>
-            ))}
+        {/* Right Sidebar */}
+        <div className="flex w-80 flex-col border-l border-surface-800/60 bg-surface-950">
+          {/* Tab bar */}
+          <div className="flex h-9 border-b border-surface-800/60">
+            {SIDEBAR_TABS.map((tab) => {
+              const isActive = sidebarTab === tab.key;
+              const hasBadge = tab.key === sidebarBadgeTab;
+              return (
+                <button
+                  key={tab.key}
+                  onClick={() => setSidebarTab(tab.key)}
+                  className={`relative flex-1 text-[10px] font-semibold uppercase tracking-wider transition-all ${
+                    isActive
+                      ? 'text-white bg-surface-900/80'
+                      : 'text-surface-600 hover:text-surface-400 hover:bg-surface-900/40'
+                  }`}
+                >
+                  {tab.label}
+                  {hasBadge && (
+                    <span className="absolute right-1.5 top-1 h-1.5 w-1.5 rounded-full bg-brand-500" />
+                  )}
+                </button>
+              );
+            })}
           </div>
 
           {sidebarTab === 'chat' && <ChatPanel nanoid={nanoid} />}
-          {sidebarTab === 'ai' && <AIPanel code={code} language={language} />}
+          {sidebarTab === 'ai' && <AIPanel code={code} language={language} onInsertCode={handleAiInsertCode} />}
           {sidebarTab === 'contributions' && (
             <ContributionPanel
               requests={requests}
@@ -228,15 +337,20 @@ export default function RoomPage() {
             />
           )}
           {sidebarTab === 'settings' && (
-            <div className="flex-1 overflow-y-auto p-3 space-y-3">
+            <div className="flex-1 overflow-y-auto space-y-3 p-3">
               <GitHubImport nanoid={nanoid} />
-              <p className="text-[10px] text-surface-600 text-center">Room settings coming soon</p>
+              <p className="text-[10px] text-surface-600 text-center">
+                Room settings coming soon
+              </p>
             </div>
           )}
         </div>
       </div>
 
-      {/* Bottom Panel — Execution Output */}
+      {/* ─── Bottom Panel ───────────────────────────────── */}
+      {!isSpectator && (
+        <RecordingTimeline roomNanoid={nanoid} onTimeChange={() => {}} />
+      )}
       <ExecutionPanel result={execResult} error={execError} isRunning={isRunning} onRetry={handleRun} />
     </div>
   );

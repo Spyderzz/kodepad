@@ -14,10 +14,10 @@ import { apiGet } from '../services/api';
 async function decompressGzipBrowser(data: Uint8Array): Promise<Uint8Array> {
   const stream = new ReadableStream({
     start(controller) {
-      const blob = new Blob([data], { type: 'application/gzip' });
+      const blob = new Blob([data as unknown as ArrayBuffer], { type: 'application/gzip' });
       const reader = blob.stream().getReader();
       async function pump() {
-        while (true) {
+        for (;;) {
           const { done, value } = await reader.read();
           if (done) break;
           controller.enqueue(value);
@@ -32,7 +32,7 @@ async function decompressGzipBrowser(data: Uint8Array): Promise<Uint8Array> {
   const decompressedStream = stream.pipeThrough(decompressionStream);
   const chunks: Uint8Array[] = [];
   const reader = decompressedStream.getReader();
-  while (true) {
+  for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
     chunks.push(value);

@@ -3,9 +3,8 @@
  *
  * Features:
  * - Real-time messages via WebSocket
- * - Message history with infinite scroll
- * - Emoji reactions (quick-reaction buttons)
- * - Markdown code blocks
+ * - Infinite scroll for history
+ * - Emoji quick-reactions
  * - Enter to send, Shift+Enter for newline
  * - Loading / empty / error states
  */
@@ -19,8 +18,6 @@ interface ChatPanelProps {
 
 const QUICK_REACTIONS = ['👍', '❤️', '😂', '🎉', '🔥', '🚀', '👏', '😢'];
 
-// ─── Message Component ───────────────────────────────────────
-
 function MessageBubble({ msg }: { msg: ChatMessage }) {
   const [showReactions, setShowReactions] = useState(false);
 
@@ -29,7 +26,6 @@ function MessageBubble({ msg }: { msg: ChatMessage }) {
     minute: '2-digit',
   });
 
-  // Group reactions by emoji
   const reactionCounts: Record<string, string[]> = {};
   for (const r of msg.reactions ?? []) {
     if (!reactionCounts[r.emoji]) reactionCounts[r.emoji] = [];
@@ -38,53 +34,46 @@ function MessageBubble({ msg }: { msg: ChatMessage }) {
 
   return (
     <div
-      className="group px-3 py-1.5 hover:bg-surface-800/50 transition-colors"
+      className="group px-3 py-2 hover:bg-surface-800/30 transition-colors"
       onMouseEnter={() => setShowReactions(true)}
       onMouseLeave={() => setShowReactions(false)}
     >
-      <div className="flex items-start gap-2">
-        {/* Avatar */}
+      <div className="flex items-start gap-2.5">
         {msg.avatar_url ? (
-          <img
-            src={msg.avatar_url}
-            alt=""
-            className="mt-0.5 h-5 w-5 rounded-full"
-          />
+          <img src={msg.avatar_url} alt="" className="mt-0.5 h-6 w-6 rounded-full object-cover" />
         ) : (
-          <div className="mt-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-surface-700 text-[10px] text-surface-400">
-            {(msg.username ?? '?')[0]}
+          <div className="mt-0.5 flex h-6 w-6 items-center justify-center rounded-full bg-surface-700/60 text-[10px] font-medium text-surface-400">
+            {(msg.username ?? '?')[0].toUpperCase()}
           </div>
         )}
 
         <div className="min-w-0 flex-1">
           <div className="flex items-baseline gap-2">
-            <span className="text-xs font-medium text-surface-300">{msg.username ?? 'User'}</span>
+            <span className="text-xs font-semibold text-surface-300">{msg.username ?? 'User'}</span>
             <span className="text-[10px] text-surface-600">{time}</span>
           </div>
-          <p className="mt-0.5 whitespace-pre-wrap text-sm text-surface-200">{msg.content}</p>
+          <p className="mt-0.5 whitespace-pre-wrap text-sm leading-relaxed text-surface-200">{msg.content}</p>
 
           {/* Reactions */}
-          <div className="mt-0.5 flex flex-wrap items-center gap-1">
+          <div className="mt-1 flex flex-wrap items-center gap-1">
             {Object.entries(reactionCounts).map(([emoji, users]) => (
               <span
                 key={emoji}
-                className="inline-flex items-center gap-0.5 rounded bg-surface-800 px-1.5 py-0.5 text-xs"
+                className="inline-flex items-center gap-0.5 rounded-md bg-surface-800/60 px-1.5 py-0.5 text-xs"
                 title={users.join(', ')}
               >
-                {emoji} {users.length}
+                {emoji} <span className="text-surface-500">{users.length}</span>
               </span>
             ))}
 
-            {/* Quick reaction buttons (show on hover) */}
             {showReactions && (
               <div className="flex gap-0.5">
                 {QUICK_REACTIONS.map((emoji) => (
                   <button
                     key={emoji}
                     type="button"
-                    className="rounded p-0.5 text-xs hover:bg-surface-700 transition-colors"
+                    className="rounded p-0.5 text-xs hover:bg-surface-700/60 transition-colors"
                     title={`React with ${emoji}`}
-                    // TODO: wire up reaction toggle
                   >
                     {emoji}
                   </button>
@@ -98,8 +87,6 @@ function MessageBubble({ msg }: { msg: ChatMessage }) {
   );
 }
 
-// ─── Main ChatPanel ─────────────────────────────────────────
-
 export function ChatPanel({ nanoid }: ChatPanelProps) {
   const { isSignedIn } = useAuth();
   const { messages, sendMessage, loadMore, hasMore, isConnected } = useChat({ nanoid });
@@ -108,27 +95,22 @@ export function ChatPanel({ nanoid }: ChatPanelProps) {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const [autoScroll, setAutoScroll] = useState(true);
 
-  // Auto-scroll to bottom on new messages
   useEffect(() => {
     if (autoScroll) {
       messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
   }, [messages.length, autoScroll]);
 
-  // Track scroll position to determine auto-scroll
   const handleScroll = useCallback(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
     const isAtBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
     setAutoScroll(isAtBottom);
-
-    // Load more when scrolled to top
     if (el.scrollTop < 50 && hasMore) {
       loadMore();
     }
   }, [hasMore, loadMore]);
 
-  // Send message on Enter (Shift+Enter for newline)
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
@@ -142,9 +124,12 @@ export function ChatPanel({ nanoid }: ChatPanelProps) {
   return (
     <div className="flex h-full flex-col">
       {/* Header */}
-      <div className="flex h-9 items-center justify-between border-b border-surface-800 px-3">
-        <span className="text-xs font-medium text-surface-400">Chat</span>
-        <span className={`h-1.5 w-1.5 rounded-full ${isConnected ? 'bg-green-500' : 'bg-red-500'}`} />
+      <div className="flex h-9 items-center justify-between border-b border-surface-800/60 px-3">
+        <span className="text-xs font-semibold text-surface-400">Chat</span>
+        <div className="flex items-center gap-1.5">
+          <span className={`h-1.5 w-1.5 rounded-full ${isConnected ? 'bg-success' : 'bg-error'}`} />
+          <span className="text-[10px] text-surface-600">{isConnected ? 'Live' : 'Offline'}</span>
+        </div>
       </div>
 
       {/* Messages */}
@@ -158,7 +143,7 @@ export function ChatPanel({ nanoid }: ChatPanelProps) {
             <button
               type="button"
               onClick={loadMore}
-              className="text-[10px] text-surface-500 hover:text-surface-300 transition-colors"
+              className="text-[10px] text-surface-600 hover:text-surface-400 transition-colors"
             >
               Load older messages
             </button>
@@ -166,23 +151,25 @@ export function ChatPanel({ nanoid }: ChatPanelProps) {
         )}
 
         {messages.length === 0 ? (
-          <div className="flex h-full items-center justify-center">
-            <div className="text-center px-4">
-              <p className="text-xs text-surface-600">— No messages yet —</p>
-              <p className="mt-1 text-[10px] text-surface-700">Start the conversation!</p>
+          <div className="flex h-full items-center justify-center px-4">
+            <div className="text-center">
+              <div className="mx-auto mb-2 flex h-8 w-8 items-center justify-center rounded-lg bg-surface-800/40">
+                <svg className="h-4 w-4 text-surface-600" viewBox="0 0 16 16" fill="none">
+                  <path d="M8 1C4.134 1 1 3.686 1 7c0 1.657.833 3.158 2.155 4.202L2 15l3.542-1.78A8.71 8.71 0 008 13c3.866 0 7-2.686 7-6s-3.134-6-7-6z" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </div>
+              <p className="text-xs text-surface-600">No messages yet</p>
+              <p className="mt-0.5 text-[10px] text-surface-700">Start the conversation!</p>
             </div>
           </div>
         ) : (
-          messages.map((msg) => (
-            <MessageBubble key={msg.id} msg={msg} />
-          ))
+          messages.map((msg) => <MessageBubble key={msg.id} msg={msg} />)
         )}
-
         <div ref={messagesEndRef} />
       </div>
 
       {/* Input */}
-      <div className="border-t border-surface-800 p-2">
+      <div className="border-t border-surface-800/60 p-2.5">
         <textarea
           value={input}
           onChange={(e) => setInput(e.target.value)}
@@ -190,7 +177,7 @@ export function ChatPanel({ nanoid }: ChatPanelProps) {
           placeholder={isSignedIn ? 'Send a message...' : 'Sign in to chat'}
           disabled={!isSignedIn}
           rows={2}
-          className="w-full resize-none rounded bg-surface-800 px-2.5 py-1.5 text-xs text-white placeholder-surface-500 outline-none disabled:opacity-50 focus:ring-1 focus:ring-brand-500"
+          className="w-full resize-none rounded-lg bg-surface-800/60 px-3 py-2 text-xs text-white placeholder-surface-500 outline-none ring-1 ring-surface-700/60 focus:ring-brand-500/30 disabled:opacity-40 transition-all"
         />
         <p className="mt-1 text-[10px] text-surface-600">
           Enter to send · Shift+Enter for newline

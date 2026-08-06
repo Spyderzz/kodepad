@@ -7,78 +7,78 @@
 
 ### Authentication
 
-- [ ] **AUTH-01**: User can sign in with GitHub OAuth via Clerk
-- [ ] **AUTH-02**: User can sign in with Google OAuth via Clerk
-- [ ] **AUTH-03**: User can sign up with email and password via Clerk
-- [ ] **AUTH-04**: Clerk webhook `user.created` triggers upsert into Supabase `users` table
-- [ ] **AUTH-05**: JWT middleware validates Clerk JWTs and attaches user claims to request context
-- [ ] **AUTH-06**: JWT carries only `sub` and `email` claims — all authz data fetched server-side
-- [ ] **AUTH-07**: Anonymous users can spectate public rooms without signing up
-- [ ] **AUTH-08**: User can view/update profile info via `GET /api/v1/auth/me` and `PATCH /api/v1/profile/me`
-- [ ] **AUTH-09**: User can delete account (soft-delete) with data export option
-- [ ] **AUTH-10**: Session token auto-refreshes before expiry (55-min timer for Clerk's 60-min tokens)
+- [x] **AUTH-01**: User can sign in with GitHub OAuth via Clerk
+- [x] **AUTH-02**: User can sign in with Google OAuth via Clerk
+- [x] **AUTH-03**: User can sign up with email and password via Clerk
+- [x] **AUTH-04**: Clerk webhook `user.created` triggers upsert into Supabase `users` table
+- [x] **AUTH-05**: JWT middleware validates Clerk JWTs and attaches user claims to request context
+- [x] **AUTH-06**: JWT carries only `sub` and `email` claims — all authz data fetched server-side
+- [x] **AUTH-07**: Anonymous users can spectate public rooms without signing up
+- [x] **AUTH-08**: User can view/update profile info via `GET /api/v1/auth/me` and `PATCH /api/v1/profile/me`
+- [x] **AUTH-09**: User can delete account (soft-delete) with data export option
+- [x] **AUTH-10**: Session token auto-refreshes before expiry (55-min timer for Clerk's 60-min tokens)
 
 ### Room Management
 
-- [ ] **ROOM-01**: User can create a room with title, description, room_type, language, and tags
-- [ ] **ROOM-02**: Room types: public, private, college, challenge, showcase
-- [ ] **ROOM-03**: Room is retrievable via nanoid
-- [ ] **ROOM-04**: Owner can update room settings (title, description, tags, is_live, room_type)
-- [ ] **ROOM-05**: Owner can delete/close a room (soft-delete; close saves final snapshot)
-- [ ] **ROOM-06**: User can join a room as spectator (anonymous allowed for public rooms)
-- [ ] **ROOM-07**: User can leave a room
-- [ ] **ROOM-08**: Owner can kick or ban members
-- [ ] **ROOM-09**: Owner can assign/change roles per user (owner, collaborator, spectator, banned)
-- [ ] **ROOM-10**: Owner can set line-range locks (start_line, end_line, lock_type, user_id)
-- [ ] **ROOM-11**: Owner can remove line-range locks
-- [ ] **ROOM-12**: Owner can generate invite links with 7-day expiry and max_uses
-- [ ] **ROOM-13**: Invite link validation enforces expiry, max_uses, and revocation
+- [x] **ROOM-01**: User can create a room with title, description, room_type, language, and tags
+- [x] **ROOM-02**: Room types: public, private, college, challenge, showcase
+- [x] **ROOM-03**: Room is retrievable via nanoid
+- [x] **ROOM-04**: Owner can update room settings (title, description, tags, is_live, room_type)
+- [x] **ROOM-05**: Owner can delete/close a room (soft-delete; close saves final snapshot)
+- [x] **ROOM-06**: User can join a room as spectator (anonymous allowed for public rooms)
+- [x] **ROOM-07**: User can leave a room
+- [x] **ROOM-08**: Owner can kick or ban members
+- [x] **ROOM-09**: Owner can assign/change roles per user (owner, collaborator, spectator, banned)
+- [x] **ROOM-10**: Owner can set line-range locks (start_line, end_line, lock_type, user_id)
+- [x] **ROOM-11**: Owner can remove line-range locks
+- [x] **ROOM-12**: Owner can generate invite links with 7-day expiry and max_uses
+- [x] **ROOM-13**: Invite link validation enforces expiry, max_uses, and revocation
 
 ### Real-Time Collaboration (CRDT)
 
-- [ ] **CRDT-01**: Browser-based collaborative code editing via Monaco Editor
-- [ ] **CRDT-02**: Yjs CRDT sync engine with y-websocket provider for real-time editing
-- [ ] **CRDT-03**: Collaborators' keystrokes sync to all other editors in real time (< 50ms p95 latency)
-- [ ] **CRDT-04**: Real-time cursor awareness (colored cursors, selection ranges, presence indicators)
-- [ ] **CRDT-05**: Smooth cursor interpolation using perfect-cursors
-- [ ] **CRDT-06**: Spectator view with configurable delay (5-60s, default 7s)
-- [ ] **CRDT-07**: Spectator delay applies to both document state AND awareness data (no side-channel leak)
-- [ ] **CRDT-08**: Spectator delay indicator shown in UI
-- [ ] **CRDT-09**: Yjs document persistence — code survives browser close (y-indexeddb + Supabase snapshots)
-- [ ] **CRDT-10**: Real-time sync uses embedded WebSocket server (Express + ws on single port, not separate process)
-- [ ] **CRDT-11**: Yjs awareness mechanism uses trackedOrigins scoped per user for undo
-- [ ] **CRDT-12**: Automated concurrent editing tests prevent silent CRDT corruption (3+ simultaneous editors)
+- [x] **CRDT-01**: Browser-based collaborative code editing via Monaco Editor
+- [x] **CRDT-02**: Yjs CRDT sync engine with y-websocket provider for real-time editing
+- [x] **CRDT-03**: Collaborators' keystrokes sync to all other editors in real time (< 50ms p95 latency)
+- [x] **CRDT-04**: Real-time cursor awareness (colored cursors, selection ranges, presence indicators)
+- [x] **CRDT-05**: Smooth cursor interpolation using perfect-cursors
+- [x] **CRDT-06**: Spectator view with configurable delay (5-60s, default 7s)
+- [x] **CRDT-07**: Spectator delay applies to both document state AND awareness data (no side-channel leak)
+- [x] **CRDT-08**: Spectator delay indicator shown in UI
+- [x] **CRDT-09**: Yjs document persistence — code survives browser close (y-indexeddb + Supabase snapshots)
+- [x] **CRDT-10**: Real-time sync uses embedded WebSocket server (Express + ws on single port, not separate process)
+- [x] **CRDT-11**: Yjs awareness mechanism uses trackedOrigins scoped per user for undo
+- [x] **CRDT-12**: Automated concurrent editing tests prevent silent CRDT corruption (3+ simultaneous editors)
 
 ### In-Room Chat
 
-- [ ] **CHAT-01**: Chat messages sent and received in real time within a room
-- [ ] **CHAT-02**: Emoji reactions on chat messages
-- [ ] **CHAT-03**: Chat persisted in Supabase for history
+- [x] **CHAT-01**: Chat messages sent and received in real time within a room
+- [x] **CHAT-02**: Emoji reactions on chat messages
+- [x] **CHAT-03**: Chat persisted in Supabase for history
 
 ### Code Execution
 
-- [ ] **EXEC-01**: Single-file code execution via Judge0 CE (self-hosted Docker)
-- [ ] **EXEC-02**: Support 10+ languages: Python, C++, Java, JavaScript, TypeScript, Go, Rust, Ruby, PHP, C#
-- [ ] **EXEC-03**: Judge0 CE pinned to v1.13.1+ and run in isolated Docker network (non-privileged)
-- [ ] **EXEC-04**: Judge0 API proxied through Kodepad backend (never directly exposed)
-- [ ] **EXEC-05**: Rate limits on code execution displayed in UI
-- [ ] **EXEC-06**: Execution output shown inline in the editor panel
-- [ ] **EXEC-07**: Docker Compose setup for local Judge0 CE development
+- [x] **EXEC-01**: Single-file code execution via Judge0 CE (self-hosted Docker)
+- [x] **EXEC-02**: Support 10+ languages: Python, C++, Java, JavaScript, TypeScript, Go, Rust, Ruby, PHP, C#
+- [x] **EXEC-03**: Judge0 CE pinned to v1.13.1+ and run in isolated Docker network (non-privileged)
+- [x] **EXEC-04**: Judge0 API proxied through Kodepad backend (never directly exposed)
+- [x] **EXEC-05**: Rate limits on code execution displayed in UI
+- [x] **EXEC-06**: Execution output shown inline in the editor panel
+- [x] **EXEC-07**: Docker Compose setup for local Judge0 CE development
 
 ### AI Features (Phase 1)
 
-- [ ] **AI-01**: Ghost text autocomplete via Groq (ultra-low latency, sub-100ms TTFT)
-- [ ] **AI-02**: AI request queuing and caching to stay within Gemini free tier limits
-- [ ] **AI-03**: AI assistance delivered via Server-Sent Events (SSE over HTTP, not WebSocket)
+- [x] **AI-01**: Ghost text autocomplete via Groq (ultra-low latency, sub-100ms TTFT)
+- [x] **AI-02**: AI request queuing and caching to stay within Gemini free tier limits
+- [x] **AI-03**: AI assistance delivered via Server-Sent Events (SSE over HTTP, not WebSocket)
 
 ### Infrastructure
 
-- [ ] **INFRA-01**: Docker Compose for local dev (PostgreSQL, Redis, Judge0 CE)
-- [ ] **INFRA-02**: PM2 for production process management on single DigitalOcean Droplet
-- [ ] **INFRA-03**: Redis for pub-sub, rate limiting, session caching (not Yjs awareness persistence)
-- [ ] **INFRA-04**: Supabase for all long-term persistence (users, rooms, messages, snapshots)
-- [ ] **INFRA-05**: Clerk for all auth flows (OAuth, email/password, JWT minting, webhooks)
-- [ ] **INFRA-06**: Environment configuration via dotenv (.env)
+- [x] **INFRA-01**: Docker Compose for local dev (PostgreSQL, Redis, Judge0 CE)
+- [x] **INFRA-02**: PM2 for production process management on single DigitalOcean Droplet
+- [x] **INFRA-03**: Redis for pub-sub, rate limiting, session caching (not Yjs awareness persistence)
+- [x] **INFRA-04**: Supabase for all long-term persistence (users, rooms, messages, snapshots)
+- [x] **INFRA-05**: Clerk for all auth flows (OAuth, email/password, JWT minting, webhooks)
+- [x] **INFRA-06**: Environment configuration via dotenv (.env)
 
 ## v2 Requirements (Phase 2 — Contribution & AI)
 
@@ -147,19 +147,19 @@
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| AUTH-01 to AUTH-10 | Phase 1 | Pending |
-| ROOM-01 to ROOM-13 | Phase 1 | Pending |
-| CRDT-01 to CRDT-12 | Phase 1 | Pending |
-| CHAT-01 to CHAT-03 | Phase 1 | Pending |
-| EXEC-01 to EXEC-07 | Phase 1 | Pending |
-| AI-01 to AI-03 | Phase 1 | Pending |
-| INFRA-01 to INFRA-06 | Phase 1 | Pending |
-| MULTI-01 to MULTI-02 | Phase 2 | Pending |
-| CONTRIB-01 to CONTRIB-06 | Phase 2 | Pending |
-| AI-04 to AI-07 | Phase 2 | Pending |
-| COLLEGE-01 to COLLEGE-05 | Phase 2 | Pending |
-| GITHUB-01 | Phase 2 | Pending |
-| ROOM-14 to ROOM-15 | Phase 2 | Pending |
+| AUTH-01 to AUTH-10 | Phase 1 | Implemented ✅ |
+| ROOM-01 to ROOM-13 | Phase 1 | Implemented ✅ |
+| CRDT-01 to CRDT-12 | Phase 1 | Implemented ✅ |
+| CHAT-01 to CHAT-03 | Phase 1 | Implemented ✅ |
+| EXEC-01 to EXEC-07 | Phase 1 | Implemented ✅ |
+| AI-01 to AI-03 | Phase 1 | Implemented ✅ |
+| INFRA-01 to INFRA-06 | Phase 1 | Implemented ✅ |
+| MULTI-01 to MULTI-02 | Phase 2 | Implemented ✅ |
+| CONTRIB-01 to CONTRIB-06 | Phase 2 | Implemented ✅ |
+| AI-04 to AI-07 | Phase 2 | Implemented ✅ |
+| COLLEGE-01 to COLLEGE-05 | Phase 2 | Implemented ✅ |
+| GITHUB-01 | Phase 2 | Implemented ✅ |
+| ROOM-14 to ROOM-15 | Phase 2 | Implemented ✅ |
 | RECORD-01 to RECORD-04 | Phase 3 | Pending |
 | COLLEGE-06 to COLLEGE-07 | Phase 3 | Pending |
 | PROFILE-01 to PROFILE-03 | Phase 3 | Pending |
