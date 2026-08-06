@@ -1,5 +1,20 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import request from 'supertest';
+
+// Mock dependency checks so the health route doesn't hit real Redis/Supabase.
+vi.mock('../services/supabase.js', () => ({
+  supabase: { from: vi.fn() },
+  checkDbConnection: vi.fn().mockResolvedValue(true),
+}));
+vi.mock('../services/redis.js', () => ({
+  redis: {
+    status: 'ready',
+    connect: vi.fn(),
+    ping: vi.fn().mockResolvedValue('PONG'),
+  },
+  checkRedisConnection: vi.fn().mockResolvedValue(true),
+}));
+
 import { app } from '../index.js';
 
 describe('GET /api/v1/health', () => {
@@ -10,6 +25,8 @@ describe('GET /api/v1/health', () => {
     expect(res.body.data.status).toBe('ok');
     expect(res.body.data.uptime).toBeGreaterThan(0);
     expect(res.body.data.timestamp).toBeDefined();
+    expect(res.body.data.dependencies.supabase).toBe('ok');
+    expect(res.body.data.dependencies.redis).toBe('ok');
   });
 });
 

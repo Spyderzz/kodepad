@@ -12,6 +12,10 @@ import type { College } from '../db/schema.js';
 
 const MAX_OTP_ATTEMPTS = 5;
 
+// Per-user OTP request limit (5 per hour) — prevents using one account to
+// spray OTP emails at arbitrary addresses.
+const MAX_OTP_PER_USER_PER_HOUR = 5;
+
 /**
  * Extract the domain from an email address.
  */
@@ -35,6 +39,32 @@ function isAcademicDomain(domain: string): boolean {
 // Rate-limit key for OTP requests (3 per email per hour)
 function otpRateLimitKey(email: string): string {
   return `otp:rate:${email}`;
+}
+
+// Rate-limit key for OTP requests per user (5 per hour)
+function otpUserRateLimitKey(userId: string): string {
+  return `otp:rate:user:${userId}`;
+}
+
+/**
+ * Check + increment the per-user OTP request limit.
+ * Returns false if the user has exceeded the hourly cap.
+ */
+export async function checkUserOtpLimit(userId: string): Promise<boolean> {
+  try {
+    const count = await redis.get(otpUserRateLimitKey(userId));
+    if (count && parseInt(count) >= MAX_OTP_PER_USER_PER_HOUR) {
+      return false;
+    }
+    const newCount = await redis.incr(otpUserRateLimitKey(userId));
+    if (newCount === 1) {
+      await redis.expire(otpUserRateLimitKey(userId), 3600);
+    }
+    return true;
+  } catch (err) {
+    logger.warn('OTP user rate limit check failed (failing open)', { error: (err as Error).message });
+    return true;
+  }
 }
 
 /**
@@ -257,9 +287,6 @@ export async function registerInstitution(
   college?: College;
 }> {
   const cleanDomain = domain.toLowerCase().trim().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
-  const kodepadDomain = 'kodepad.dev';
-
-  // Verify the domain has a DNS TXT record containing the verification token
   const verificationToken = `kodepad-verify=${cleanDomain.replace(/\./g, '-')}`;
 
   try {

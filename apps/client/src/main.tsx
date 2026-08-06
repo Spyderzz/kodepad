@@ -7,6 +7,7 @@ import './index.css';
 const CLERK_PUBLISHABLE_KEY = import.meta.env.VITE_CLERK_PUBLISHABLE_KEY ?? '';
 
 if (!CLERK_PUBLISHABLE_KEY) {
+  // eslint-disable-next-line no-console
   console.warn('VITE_CLERK_PUBLISHABLE_KEY is not set. Auth will not work.');
 }
 

@@ -397,6 +397,14 @@ router.delete('/:nanoid', requireAuth, async (req, res, next) => {
       return;
     }
 
+    // Clean up the in-memory Yjs doc + recording for this room
+    try {
+      const { cleanupRoom } = await import('../ws/yjsHandler.js');
+      await cleanupRoom(nanoid).catch(() => {});
+    } catch {
+      // Best-effort — the room row is already closed
+    }
+
     res.json({ success: true, data: { message: 'Room deleted' } });
   } catch (err: unknown) {
     const e = err as { statusCode?: number; code?: string; message?: string };
@@ -437,6 +445,14 @@ router.post('/:nanoid/close', requireAuth, async (req, res, next) => {
         error: { code: 'CLOSE_FAILED', message: 'Failed to close room' },
       });
       return;
+    }
+
+    // Clean up the in-memory Yjs doc + recording for this room (best-effort)
+    try {
+      const { cleanupRoom } = await import('../ws/yjsHandler.js');
+      await cleanupRoom(nanoid).catch(() => {});
+    } catch {
+      // Best-effort — the room row is already closed
     }
 
     res.json({

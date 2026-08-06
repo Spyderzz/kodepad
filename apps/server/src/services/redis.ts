@@ -21,7 +21,14 @@ redis.on('connect', () => {
 
 export async function checkRedisConnection(): Promise<boolean> {
   try {
-    await redis.connect();
+    if (redis.status === 'ready') {
+      const pong = await redis.ping();
+      return pong === 'PONG';
+    }
+    if (redis.status === 'connecting' || redis.status === 'wait') {
+      // Attempt to connect (ioredis handles already-connecting gracefully)
+      await redis.connect();
+    }
     const pong = await redis.ping();
     return pong === 'PONG';
   } catch (err) {

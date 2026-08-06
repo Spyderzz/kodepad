@@ -5,7 +5,6 @@
  * from the Yjs awareness protocol.
  */
 import { useEffect, useState, useCallback } from 'react';
-import type * as Y from 'yjs';
 import type { WebsocketProvider } from 'y-websocket';
 
 export interface RemoteUser {

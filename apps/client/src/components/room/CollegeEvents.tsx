@@ -459,7 +459,7 @@ function EventDetailView({
 
 // ─── Main CollegeEvents Component ──────────────────────────────
 
-export function CollegeEvents({ collegeId, isAdmin = false, currentUserId }: CollegeEventsProps) {
+export function CollegeEvents({ collegeId, isAdmin = false, currentUserId: _currentUserId }: CollegeEventsProps) {
   const [events, setEvents] = useState<CollegeEvent[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);

@@ -10,6 +10,9 @@ import type { IncomingMessage } from 'node:http';
 import type { WebSocket } from 'ws';
 import * as Y from 'yjs';
 import { setupWSConnection, docs as yDocs } from 'y-websocket/bin/utils';
+import type { WSSharedDoc } from 'y-websocket/bin/utils';
+
+const yDocsMap = yDocs as Map<string, WSSharedDoc | Y.Doc>;
 import { verifyToken } from '../services/clerk.js';
 import { supabase } from '../services/supabase.js';
 import { getOrCreateShadowDoc } from '../services/contributions.js';
@@ -99,7 +102,7 @@ export async function handleShadowConnection(
     }
 
     // Register with y-websocket docs map so setupWSConnection uses our shadowDoc
-    yDocs.set(requestId, shadowDoc);
+    yDocsMap.set(requestId, shadowDoc);
 
     // Setup WS connection with the shadow doc
     const wsConn = ws as unknown as Parameters<typeof setupWSConnection>[0];
