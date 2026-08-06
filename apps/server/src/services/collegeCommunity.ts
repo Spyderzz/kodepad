@@ -1,0 +1,520 @@
+/**
+ * College Community Service — Leaderboards & Events
+ *
+ * Leaderboard functions use Redis sorted sets for real-time scoring.
+ * Event functions use Supabase for persistence.
+ */
+import { supabase } from './supabase.js';
+import { redis } from './redis.js';
+import { logger } from '../lib/logger.js';
+import type {
+  CollegeLeaderboardEntry,
+  CollegeEvent,
+  CreateEventRequest,
+  UpdateEventRequest,
+  CollegeEventsQuery,
+} from '@kodepad/shared';
+
+// ─── Constants ──────────────────────────────────────────────────
+
+const LEADERBOARD_TTL = 90 * 24 * 60 * 60; // 90 days in seconds
+const ACTIVITY_WEIGHTS: Record<string, number> = {
+  room_create: 10,
+  contribution_approved: 20,
+  execution_run: 1,
+  room_join: 2,
+};
+
+// ─── Helpers ─────────────────────────────────────────────────────
+
+/**
+ * Get the Redis key for a college's weekly leaderboard.
+ * Format: college:leaderboard:{collegeId}:{year}-{week}
+ */
+function leaderboardKey(collegeId: string, date: Date = new Date()): string {
+  const year = date.getUTCFullYear();
+  // ISO week number
+  const startOfYear = new Date(Date.UTC(year, 0, 1));
+  const diff = date.getTime() - startOfYear.getTime();
+  const week = Math.ceil((diff / 86400000 + startOfYear.getUTCDay() + 1) / 7);
+  return `college:leaderboard:${collegeId}:${year}-${String(week).padStart(2, '0')}`;
+}
+
+/**
+ * Parse "YYYY-WW" week string back to a Date (Monday of that week).
+ */
+function weekStart(weekStr: string): Date {
+  const [year, week] = weekStr.split('-').map(Number);
+  const jan4 = new Date(Date.UTC(year, 0, 4));
+  const jan4Day = jan4.getUTCDay() || 7;
+  const daysFromJan4 = (week - 1) * 7 - jan4Day + 1;
+  return new Date(Date.UTC(year, 0, 4 + daysFromJan4));
+}
+
+/**
+ * Get the current week string in YYYY-WW format.
+ */
+export function currentWeek(date: Date = new Date()): string {
+  const year = date.getUTCFullYear();
+  const startOfYear = new Date(Date.UTC(year, 0, 1));
+  const diff = date.getTime() - startOfYear.getTime();
+  const week = Math.ceil((diff / 86400000 + startOfYear.getUTCDay() + 1) / 7);
+  return `${year}-${String(week).padStart(2, '0')}`;
+}
+
+// ─── Leaderboard ────────────────────────────────────────────────
+
+/**
+ * Record a leaderboard activity for a college member.
+ *
+ * @param collegeId - The college UUID
+ * @param userId - The user's Supabase UUID
+ * @param activityType - One of: room_create, contribution_approved, execution_run, room_join
+ * @param weight - Optional override weight (defaults to predefined weight)
+ */
+export async function recordActivity(
+  collegeId: string,
+  userId: string,
+  activityType: string,
+  weight?: number,
+): Promise<void> {
+  const score = weight ?? ACTIVITY_WEIGHTS[activityType] ?? 1;
+  const key = leaderboardKey(collegeId);
+
+  try {
+    // Increment total score
+    await redis.zincrby(key, score, userId);
+    // Increment breakdown in a hash
+    const breakdownKey = `${key}:breakdown:${userId}`;
+    await redis.hincrby(breakdownKey, activityType, score);
+    await redis.expire(breakdownKey, LEADERBOARD_TTL);
+    // Set TTL for the leaderboard sorted set
+    await redis.expire(key, LEADERBOARD_TTL);
+  } catch (err) {
+    logger.error('Failed to record leaderboard activity', {
+      error: (err as Error).message,
+      collegeId,
+      userId,
+      activityType,
+    });
+  }
+}
+
+/**
+ * Get the weekly leaderboard for a college.
+ *
+ * @param collegeId - College UUID
+ * @param weekStr - Week string in YYYY-WW format (defaults to current week)
+ * @param limit - Max entries (default 50)
+ * @returns Leaderboard entries sorted by score descending
+ */
+export async function getLeaderboard(
+  collegeId: string,
+  weekStr?: string,
+  limit: number = 50,
+): Promise<CollegeLeaderboardEntry[]> {
+  const key = weekStr ? `college:leaderboard:${collegeId}:${weekStr}` : leaderboardKey(collegeId);
+
+  try {
+    // Get top N users with scores
+    const results = await redis.zrevrange(key, 0, limit - 1, 'WITHSCORES');
+    if (results.length === 0) return [];
+
+    const entries: CollegeLeaderboardEntry[] = [];
+
+    for (let i = 0; i < results.length; i += 2) {
+      const userId = results[i];
+      const score = parseFloat(results[i + 1]);
+
+      // Get breakdown
+      const breakdownKey = `${key}:breakdown:${userId}`;
+      const breakdownRaw = await redis.hgetall(breakdownKey);
+
+      // Fetch user info
+      const { data: user } = await supabase
+        .from('users')
+        .select('username, display_name, avatar_url')
+        .eq('id', userId)
+        .single();
+
+      entries.push({
+        rank: i / 2 + 1,
+        user_id: userId,
+        username: user?.username ?? null,
+        display_name: user?.display_name ?? null,
+        avatar_url: user?.avatar_url ?? null,
+        score,
+        breakdown: {
+          room_create: parseInt(breakdownRaw?.room_create ?? '0'),
+          contribution_approved: parseInt(breakdownRaw?.contribution_approved ?? '0'),
+          execution_run: parseInt(breakdownRaw?.execution_run ?? '0'),
+          room_join: parseInt(breakdownRaw?.room_join ?? '0'),
+        },
+      });
+    }
+
+    return entries;
+  } catch (err) {
+    logger.error('Failed to get leaderboard', {
+      error: (err as Error).message,
+      collegeId,
+      weekStr,
+    });
+    return [];
+  }
+}
+
+/**
+ * Get a specific user's rank and score on the leaderboard.
+ */
+export async function getUserRank(
+  collegeId: string,
+  userId: string,
+  weekStr?: string,
+): Promise<CollegeLeaderboardEntry | null> {
+  const key = weekStr ? `college:leaderboard:${collegeId}:${weekStr}` : leaderboardKey(collegeId);
+
+  try {
+    const score = await redis.zscore(key, userId);
+    if (score === null) return null;
+
+    const rank = await redis.zrevrank(key, userId);
+    const breakdownKey = `${key}:breakdown:${userId}`;
+    const breakdownRaw = await redis.hgetall(breakdownKey);
+
+    const { data: user } = await supabase
+      .from('users')
+      .select('username, display_name, avatar_url')
+      .eq('id', userId)
+      .single();
+
+    return {
+      rank: rank !== null ? rank + 1 : 0,
+      user_id: userId,
+      username: user?.username ?? null,
+      display_name: user?.display_name ?? null,
+      avatar_url: user?.avatar_url ?? null,
+      score: parseFloat(score),
+      breakdown: {
+        room_create: parseInt(breakdownRaw?.room_create ?? '0'),
+        contribution_approved: parseInt(breakdownRaw?.contribution_approved ?? '0'),
+        execution_run: parseInt(breakdownRaw?.execution_run ?? '0'),
+        room_join: parseInt(breakdownRaw?.room_join ?? '0'),
+      },
+    };
+  } catch (err) {
+    logger.error('Failed to get user rank', {
+      error: (err as Error).message,
+      collegeId,
+      userId,
+    });
+    return null;
+  }
+}
+
+// ─── Events ──────────────────────────────────────────────────────
+
+/**
+ * Create a new college event.
+ */
+export async function createEvent(
+  collegeId: string,
+  data: CreateEventRequest,
+  createdBy: string,
+): Promise<{ success: boolean; message: string; event?: CollegeEvent }> {
+  const { title, description, event_type, starts_at, ends_at, capacity, room_nanoid } = data;
+
+  if (!title || typeof title !== 'string' || title.trim().length === 0) {
+    return { success: false, message: 'Title is required' };
+  }
+
+  const validTypes = ['workshop', 'challenge', 'hackathon'];
+  if (!validTypes.includes(event_type)) {
+    return { success: false, message: `Event type must be one of: ${validTypes.join(', ')}` };
+  }
+
+  const startDate = new Date(starts_at);
+  const endDate = new Date(ends_at);
+
+  if (isNaN(startDate.getTime()) || isNaN(endDate.getTime())) {
+    return { success: false, message: 'Invalid start or end date' };
+  }
+
+  if (endDate <= startDate) {
+    return { success: false, message: 'End date must be after start date' };
+  }
+
+  try {
+    const { data: event, error } = await supabase
+      .from('college_events')
+      .insert({
+        college_id: collegeId,
+        title: title.trim(),
+        description: description?.trim() ?? '',
+        event_type,
+        starts_at: startDate.toISOString(),
+        ends_at: endDate.toISOString(),
+        capacity: capacity ?? null,
+        room_nanoid: room_nanoid?.trim() ?? null,
+        created_by: createdBy,
+      })
+      .select()
+      .single();
+
+    if (error || !event) {
+      logger.error('Failed to create event', { error: error?.message, collegeId });
+      return { success: false, message: 'Failed to create event' };
+    }
+
+    return { success: true, message: 'Event created', event };
+  } catch (err) {
+    logger.error('Failed to create event', { error: (err as Error).message, collegeId });
+    return { success: false, message: 'Failed to create event' };
+  }
+}
+
+/**
+ * Update an existing college event. Only college admins can update.
+ */
+export async function updateEvent(
+  eventId: string,
+  data: UpdateEventRequest,
+): Promise<{ success: boolean; message: string; event?: CollegeEvent }> {
+  const updates: Record<string, unknown> = {};
+
+  if (data.title !== undefined) updates.title = data.title.trim();
+  if (data.description !== undefined) updates.description = data.description.trim();
+  if (data.event_type !== undefined) updates.event_type = data.event_type;
+  if (data.starts_at !== undefined) updates.starts_at = new Date(data.starts_at).toISOString();
+  if (data.ends_at !== undefined) updates.ends_at = new Date(data.ends_at).toISOString();
+  if (data.capacity !== undefined) updates.capacity = data.capacity;
+  if (data.room_nanoid !== undefined) updates.room_nanoid = data.room_nanoid?.trim() ?? null;
+
+  if (Object.keys(updates).length === 0) {
+    return { success: false, message: 'No fields to update' };
+  }
+
+  try {
+    const { data: event, error } = await supabase
+      .from('college_events')
+      .update(updates)
+      .eq('id', eventId)
+      .select()
+      .single();
+
+    if (error || !event) {
+      logger.error('Failed to update event', { error: error?.message, eventId });
+      return { success: false, message: 'Failed to update event' };
+    }
+
+    return { success: true, message: 'Event updated', event };
+  } catch (err) {
+    logger.error('Failed to update event', { error: (err as Error).message, eventId });
+    return { success: false, message: 'Failed to update event' };
+  }
+}
+
+/**
+ * Delete / cancel an event (soft-delete by marking with a past end date, or hard-delete).
+ */
+export async function deleteEvent(
+  eventId: string,
+): Promise<{ success: boolean; message: string }> {
+  try {
+    const { error } = await supabase
+      .from('college_events')
+      .delete()
+      .eq('id', eventId);
+
+    if (error) {
+      logger.error('Failed to delete event', { error: error.message, eventId });
+      return { success: false, message: 'Failed to delete event' };
+    }
+
+    return { success: true, message: 'Event deleted' };
+  } catch (err) {
+    logger.error('Failed to delete event', { error: (err as Error).message, eventId });
+    return { success: false, message: 'Failed to delete event' };
+  }
+}
+
+/**
+ * Get events for a college with optional filters.
+ */
+export async function getEvents(
+  collegeId: string,
+  query: CollegeEventsQuery = {},
+): Promise<CollegeEvent[]> {
+  const limit = Math.min(query.limit ?? 20, 50);
+  const offset = query.offset ?? 0;
+  const now = new Date().toISOString();
+
+  let dbQuery = supabase
+    .from('college_events')
+    .select('*')
+    .eq('college_id', collegeId);
+
+  // Upcoming vs past filter
+  if (query.upcoming) {
+    dbQuery = dbQuery.gte('ends_at', now);
+  } else if (query.past) {
+    dbQuery = dbQuery.lt('ends_at', now);
+  }
+
+  // Event type filter
+  if (query.event_type) {
+    dbQuery = dbQuery.eq('event_type', query.event_type);
+  }
+
+  const { data, error } = await dbQuery
+    .order('starts_at', { ascending: query.upcoming ?? true })
+    .range(offset, offset + limit - 1);
+
+  if (error) {
+    logger.error('Failed to get events', { error: error.message, collegeId });
+    return [];
+  }
+
+  return data ?? [];
+}
+
+/**
+ * Register a user for an event. Enforces capacity limit.
+ */
+export async function registerForEvent(
+  eventId: string,
+  userId: string,
+): Promise<{ success: boolean; message: string }> {
+  try {
+    // Fetch the event to check capacity
+    const { data: event, error: fetchError } = await supabase
+      .from('college_events')
+      .select('capacity, ends_at')
+      .eq('id', eventId)
+      .single();
+
+    if (fetchError || !event) {
+      return { success: false, message: 'Event not found' };
+    }
+
+    // Check if event has ended
+    if (new Date(event.ends_at) < new Date()) {
+      return { success: false, message: 'This event has already ended' };
+    }
+
+    // Check capacity
+    if (event.capacity) {
+      const { count } = await supabase
+        .from('event_registrations')
+        .select('id', { count: 'exact', head: true })
+        .eq('event_id', eventId);
+
+      if (count !== null && count >= event.capacity) {
+        return { success: false, message: 'Event is at full capacity' };
+      }
+    }
+
+    // Register
+    const { error } = await supabase
+      .from('event_registrations')
+      .insert({ event_id: eventId, user_id: userId });
+
+    if (error) {
+      if (error.code === '23505') {
+        return { success: false, message: 'Already registered for this event' };
+      }
+      logger.error('Failed to register for event', { error: error.message, eventId });
+      return { success: false, message: 'Failed to register' };
+    }
+
+    return { success: true, message: 'Registered successfully' };
+  } catch (err) {
+    logger.error('Failed to register for event', { error: (err as Error).message, eventId });
+    return { success: false, message: 'Failed to register' };
+  }
+}
+
+/**
+ * Cancel a user's registration for an event.
+ */
+export async function cancelRegistration(
+  eventId: string,
+  userId: string,
+): Promise<{ success: boolean; message: string }> {
+  try {
+    const { error } = await supabase
+      .from('event_registrations')
+      .delete()
+      .eq('event_id', eventId)
+      .eq('user_id', userId);
+
+    if (error) {
+      logger.error('Failed to cancel registration', { error: error.message, eventId });
+      return { success: false, message: 'Failed to cancel registration' };
+    }
+
+    return { success: true, message: 'Registration cancelled' };
+  } catch (err) {
+    logger.error('Failed to cancel registration', { error: (err as Error).message, eventId });
+    return { success: false, message: 'Failed to cancel registration' };
+  }
+}
+
+/**
+ * Get registrations for an event (with user info).
+ */
+export async function getEventRegistrations(
+  eventId: string,
+): Promise<Array<{ id: string; user_id: string; username: string | null; display_name: string | null; avatar_url: string | null; registered_at: string }>> {
+  try {
+    const { data, error } = await supabase
+      .from('event_registrations')
+      .select(`
+        id, user_id, registered_at,
+        users!inner(username, display_name, avatar_url)
+      `)
+      .eq('event_id', eventId)
+      .order('registered_at', { ascending: true });
+
+    if (error) {
+      logger.error('Failed to get registrations', { error: error.message, eventId });
+      return [];
+    }
+
+    return (data ?? []).map((r: Record<string, unknown>) => {
+      const user = r.users as { username: string | null; display_name: string | null; avatar_url: string | null };
+      return {
+        id: r.id as string,
+        user_id: r.user_id as string,
+        username: user?.username ?? null,
+        display_name: user?.display_name ?? null,
+        avatar_url: user?.avatar_url ?? null,
+        registered_at: r.registered_at as string,
+      };
+    });
+  } catch (err) {
+    logger.error('Failed to get registrations', { error: (err as Error).message, eventId });
+    return [];
+  }
+}
+
+/**
+ * Check if a user is registered for an event.
+ */
+export async function isRegistered(
+  eventId: string,
+  userId: string,
+): Promise<boolean> {
+  try {
+    const { data } = await supabase
+      .from('event_registrations')
+      .select('id')
+      .eq('event_id', eventId)
+      .eq('user_id', userId)
+      .maybeSingle();
+
+    return data !== null;
+  } catch {
+    return false;
+  }
+}

@@ -218,6 +218,7 @@ export interface ExecutionRequest {
   language: SupportedLanguage;
   code: string;
   stdin?: string;
+  room_nanoid?: string;
 }
 
 export interface ExecutionResult {
@@ -500,6 +501,101 @@ export interface ImportRepoRequest {
 
 // ─── Config / Env ────────────────────────────────────────────
 
+// ─── Session Recording ──────────────────────────────────────────
+
+export interface RecordingSegment {
+  segment_index: number;
+  start_timestamp: string;
+  end_timestamp: string;
+  spaces_object_key: string;
+  update_count: number;
+  compressed_size_bytes: number;
+}
+
+export interface RecordingMeta {
+  total_segments: number;
+  total_updates: number;
+  duration_ms: number;
+  started_at: string | null;
+  ended_at: string | null;
+}
+
+// ─── College Community (Phase 3.3) ──────────────────────────────
+
+export type CollegeEventType = 'workshop' | 'challenge' | 'hackathon';
+
+export interface CollegeEvent {
+  id: string;
+  college_id: string;
+  title: string;
+  description: string;
+  event_type: CollegeEventType;
+  starts_at: string;
+  ends_at: string;
+  capacity: number | null;
+  room_nanoid: string | null;
+  created_by: string;
+  created_at: string;
+}
+
+export interface EventRegistration {
+  id: string;
+  event_id: string;
+  user_id: string;
+  registered_at: string;
+}
+
+export interface CollegeAdmin {
+  id: string;
+  college_id: string;
+  user_id: string;
+  created_at: string;
+}
+
+export interface CollegeLeaderboardEntry {
+  rank: number;
+  user_id: string;
+  username: string | null;
+  display_name: string | null;
+  avatar_url: string | null;
+  score: number;
+  breakdown: {
+    room_create: number;
+    contribution_approved: number;
+    execution_run: number;
+    room_join: number;
+  };
+}
+
+export interface CollegeLeaderboardResponse {
+  week: string; // YYYY-WW format
+  college_id: string;
+  entries: CollegeLeaderboardEntry[];
+  your_rank?: CollegeLeaderboardEntry;
+}
+
+export interface CreateEventRequest {
+  title: string;
+  description?: string;
+  event_type: CollegeEventType;
+  starts_at: string;
+  ends_at: string;
+  capacity?: number;
+  room_nanoid?: string;
+}
+
+export interface UpdateEventRequest extends Partial<CreateEventRequest> {
+  id: string;
+}
+
+export interface CollegeEventsQuery {
+  upcoming?: boolean;
+  past?: boolean;
+  event_type?: CollegeEventType;
+  limit?: number;
+  offset?: number;
+}
+
 export interface ServerConfig {
   port: number;
   node_env: string;
@@ -542,5 +638,24 @@ export interface ServerConfig {
     token: string;
     client_id: string;
     client_secret: string;
+  };
+
+  gemini: {
+    api_key: string;
+    free_model: string;
+    pro_model: string;
+    rate_limit_per_min: number;
+  };
+
+  admin: {
+    clerk_ids: string[];
+  };
+
+  spaces: {
+    region: string;
+    bucket: string;
+    access_key: string;
+    secret_key: string;
+    cdn_url: string;
   };
 }

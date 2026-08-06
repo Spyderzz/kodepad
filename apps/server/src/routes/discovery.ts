@@ -29,24 +29,26 @@ router.get('/', optionalAuth, async (req, res, next) => {
     // Resolve user's college_id if authenticated
     let collegeId: string | undefined;
     if (userClaims?.sub) {
-      const { data: user } = await supabase
-        .from('users')
-        .select('id')
-        .eq('clerk_id', userClaims.sub)
-        .single()
-        .catch(() => ({ data: null }));
+      try {
+        const { data: user } = await supabase
+          .from('users')
+          .select('id')
+          .eq('clerk_id', userClaims.sub)
+          .single();
 
-      if (user) {
-        const { data: membership } = await supabase
-          .from('college_members')
-          .select('college_id')
-          .eq('user_id', user.id)
-          .maybeSingle()
-          .catch(() => ({ data: null }));
+        if (user) {
+          const { data: membership } = await supabase
+            .from('college_members')
+            .select('college_id')
+            .eq('user_id', user.id)
+            .maybeSingle();
 
-        if (membership) {
-          collegeId = membership.college_id;
+          if (membership) {
+            collegeId = membership.college_id;
+          }
         }
+      } catch {
+        collegeId = undefined;
       }
     }
 

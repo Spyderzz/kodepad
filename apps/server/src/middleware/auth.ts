@@ -1,6 +1,7 @@
 import type { Request, Response, NextFunction } from 'express';
 import { AppError } from './errorHandler.js';
 import { verifyToken } from '../services/clerk.js';
+import { config } from '../lib/config.js';
 
 /**
  * Express augmentation — attach user claims to the request.
@@ -68,5 +69,30 @@ export function requireAuth(req: Request, _res: Response, next: NextFunction): v
  * provided for explicit use in route definitions where auth is optional.
  */
 export function optionalAuth(_req: Request, _res: Response, next: NextFunction): void {
+  next();
+}
+
+/**
+ * Require admin privileges.
+ * The authenticated user's Clerk sub must be in the ADMIN_CLERK_IDS env var.
+ * Must be used AFTER `requireAuth`.
+ */
+export function requireAdmin(req: Request, _res: Response, next: NextFunction): void {
+  const user = (req as unknown as Record<string, unknown>).user as
+    | { sub: string }
+    | undefined;
+
+  if (!user?.sub) {
+    throw new AppError(401, 'UNAUTHORIZED', 'Authentication required');
+  }
+
+  if (config.admin.clerk_ids.length === 0) {
+    throw new AppError(403, 'FORBIDDEN', 'No admin users configured');
+  }
+
+  if (!config.admin.clerk_ids.includes(user.sub)) {
+    throw new AppError(403, 'FORBIDDEN', 'Admin access required');
+  }
+
   next();
 }

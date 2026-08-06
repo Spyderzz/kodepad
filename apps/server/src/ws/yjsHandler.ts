@@ -9,13 +9,14 @@
 import type { IncomingMessage } from 'node:http';
 import type { WebSocket } from 'ws';
 import * as Y from 'yjs';
-import { setupWSConnection, docs as yDocs } from 'y-websocket/bin/utils.js';
+import { setupWSConnection, docs as yDocs } from 'y-websocket/bin/utils';
 import { supabase } from '../services/supabase.js';
 import { verifyToken } from '../services/clerk.js';
 import { logger } from '../lib/logger.js';
 import { SpectatorDelay } from './spectatorDelay.js';
 import { setRoomState, deleteRoomState } from './roomState.js';
 import type { RoomInfo } from './roomState.js';
+import { initRecording, recordUpdate, flushRecordingBuffer, finalizeRecording } from '../services/recording.js';
 
 // ─── Types ──────────────────────────────────────────────────────
 
@@ -35,6 +36,7 @@ const roomStates = new Map<string, {
   yDoc: Y.Doc;
   spectatorDelay: SpectatorDelay | null;
   snapshotInterval: ReturnType<typeof setInterval> | null;
+  flushInterval: ReturnType<typeof setInterval> | null;
 }>();
 
 const COLOR_PALETTE = [
@@ -139,7 +141,7 @@ async function validateRoomAccess(
 /**
  * Get or create the Yjs document state for a room.
  */
-function getOrCreateRoomDoc(roomNanoid: string, roomInfo: RoomInfo): Y.Doc {
+async function getOrCreateRoomDoc(roomNanoid: string, roomInfo: RoomInfo): Promise<Y.Doc> {
   let state = roomStates.get(roomNanoid);
   if (state) return state.yDoc;
 
@@ -194,16 +196,26 @@ function getOrCreateRoomDoc(roomNanoid: string, roomInfo: RoomInfo): Y.Doc {
     }
   }, 60_000);
 
-  // Subscribe to updates to feed the spectator delay buffer
-  yDoc.on('update', (update: Uint8Array) => {
+  // Subscribe to updates to feed the spectator delay buffer AND recording
+  yDoc.on('update', (update: Uint8Array, origin: any) => {
     if (spectatorDelay) {
       spectatorDelay.addUpdate(update);
     }
+    // Record update for session replay
+    recordUpdate(roomInfo.id, update, origin).catch((err) => {
+      logger.error('Failed to record update', { error: (err as Error).message });
+    });
   });
 
-  state = { info: roomInfo, yDoc, spectatorDelay, snapshotInterval };
+  state = { info: roomInfo, yDoc, spectatorDelay, snapshotInterval, flushInterval: null };
   roomStates.set(roomNanoid, state);
   setRoomState(roomNanoid, { info: roomInfo, yDoc });
+
+  // Initialize recording (starts Redis buffer, sets up flush interval)
+  await initRecording(roomInfo.id, roomNanoid);
+  state.flushInterval = setInterval(() => {
+    flushRecordingBuffer(roomInfo.id);
+  }, 5000); // flush every 5 seconds
 
   logger.info('Created new Yjs room doc', { room: roomNanoid });
   return yDoc;
@@ -220,7 +232,7 @@ export function handleYjsConnection(
   _anonymous?: boolean,
 ): void {
   // Validate asynchronously, then set up Yjs connection
-  validateRoomAccess(roomNanoid, token).then((result) => {
+  validateRoomAccess(roomNanoid, token).then(async (result) => {
     if ('error' in result) {
       logger.warn('WS connection rejected', { room: roomNanoid, reason: result.error });
       ws.close(result.code, result.error);
@@ -228,7 +240,7 @@ export function handleYjsConnection(
     }
 
     const { room, user } = result;
-    const yDoc = getOrCreateRoomDoc(roomNanoid, room);
+    const yDoc = await getOrCreateRoomDoc(roomNanoid, room);
 
     // Attach user info for awareness
     const awarenessUserInfo = {
@@ -256,7 +268,7 @@ export function handleYjsConnection(
     yDocs.set(roomNanoid, connectDoc);
 
     // Store user info on the request for setupWSConnection to use
-    (req as Record<string, unknown>)._kodepadUser = awarenessUserInfo;
+    (req as unknown as Record<string, unknown>)._kodepadUser = awarenessUserInfo;
 
     // Override awareness broadcast to include user info
     const originalSetup = setupWSConnection;
@@ -283,13 +295,19 @@ export function handleYjsConnection(
 /**
  * Clean up room state when a room is closed.
  */
-export function cleanupRoom(roomNanoid: string): void {
+export async function cleanupRoom(roomNanoid: string): Promise<void> {
   const state = roomStates.get(roomNanoid);
   if (!state) return;
 
   if (state.snapshotInterval) {
     clearInterval(state.snapshotInterval);
   }
+  if (state.flushInterval) {
+    clearInterval(state.flushInterval);
+  }
+
+  // Finalize recording (flushes buffer and cleans up)
+  await finalizeRecording(state.info.id);
 
   // Persist final snapshot
   try {

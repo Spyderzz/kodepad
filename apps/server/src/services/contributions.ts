@@ -14,6 +14,7 @@ import { redis } from './redis.js';
 import { logger } from '../lib/logger.js';
 import { getRoomState } from '../ws/roomState.js';
 import type { ContributionRequestRow } from '../db/schema.js';
+import { recordActivity as recordCollegeActivity } from './collegeCommunity.js';
 
 const SHADOW_TTL_MS = 30 * 60 * 1000; // 30 minutes
 const DEFAULT_PROMOTION_THRESHOLD = 3;
@@ -200,6 +201,31 @@ export async function mergeRequest(
 
   if (error || !data) throw new Error('Failed to update request');
 
+  // Record college leaderboard activity if room is a college room
+  try {
+    const { data: room } = await supabase
+      .from('rooms')
+      .select('room_type, owner_id')
+      .eq('id', request.room_id)
+      .single();
+
+    if (room?.room_type === 'college') {
+      // Get college_id from the room owner's college membership
+      const { data: collegeMember } = await supabase
+        .from('college_members')
+        .select('college_id')
+        .eq('user_id', room.owner_id)
+        .maybeSingle();
+
+      if (collegeMember?.college_id) {
+        const { recordActivity } = await import('./collegeCommunity.js');
+        await recordActivity(collegeMember.college_id, request.requester_id, 'contribution_approved', 20);
+      }
+    }
+  } catch (collegeErr) {
+    logger.debug('Could not record college activity for contribution', { error: (collegeErr as Error).message });
+  }
+
   return data;
 }
 
@@ -241,11 +267,11 @@ export async function getOrCreateShadowDoc(
   Y.applyUpdate(shadowDoc, shadowUpdate);
 
   // Subscribe to updates and persist back to Redis
-  shadowDoc.on('update', (update: Uint8Array) => {
+  shadowDoc.on('update', async (_update: Uint8Array) => {
     // Encode the full shadow state and persist to Redis
     // This overwrites the previous state with the latest
     const fullState = Y.encodeStateAsUpdate(shadowDoc);
-    const remaining = getRemainingTtl(requestId, roomNanoid);
+    const remaining = await getRemainingTtl(requestId, roomNanoid);
     if (remaining > 0) {
       redis.set(
         shadowKey(roomNanoid, requestId),

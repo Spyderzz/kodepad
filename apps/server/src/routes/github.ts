@@ -61,7 +61,7 @@ router.post('/rooms/:nanoid/import', requireAuth, async (req, res, next) => {
       return;
     }
 
-    const nanoid = req.params.nanoid;
+    const nanoid = req.params.nanoid as string;
     const room = await findRoomByNanoid(nanoid);
     if (!room) {
       res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Room not found' } });

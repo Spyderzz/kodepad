@@ -68,6 +68,10 @@ function buildChain(resolvedValue?: unknown) {
     order: vi.fn(() => chain),
     limit: vi.fn(() => chain),
     range: vi.fn(() => chain),
+    url: '',
+    headers: {},
+    urlLengthLimit: 0,
+    cloneRequestState: vi.fn(() => chain),
     single: vi.fn(() => Promise.resolve(resolvedValue ?? { data: null, error: null })),
     maybeSingle: vi.fn(() => Promise.resolve(resolvedValue ?? { data: null, error: null })),
     then: thenFn,
@@ -141,9 +145,9 @@ describe('College Verification', () => {
     const { supabase } = await import('../services/supabase.js');
 
     let callCount = 0;
-    (vi.mocked(supabase.from)).mockImplementation(() => {
+    (vi.mocked(supabase.from)).mockImplementation((table: string) => {
       callCount++;
-      if (callCount === 1) {
+      if (callCount === 1 && table === 'verification_codes') {
         // verification_codes query: select().eq().is().order().limit().maybeSingle()
         return buildChain({
           data: {
@@ -153,10 +157,10 @@ describe('College Verification', () => {
             verified_at: null,
           },
           error: null,
-        });
+        }) as never;
       }
       // remaining calls: update, upsert etc.
-      return buildChain({ data: null, error: null });
+      return buildChain({ data: null, error: null }) as never;
     });
 
     const result = await confirmVerification('student@test.edu', '123456', 'u1');
@@ -168,15 +172,19 @@ describe('College Verification', () => {
     const { confirmVerification } = await import('../services/college.js');
     const { supabase } = await import('../services/supabase.js');
 
-    (vi.mocked(supabase.from)).mockImplementation(() => buildChain({
-      data: {
-        id: 'vc1', email: 'student@test.edu', code: '123456',
-        college_id: 'c1', attempts: 1,
-        expires_at: new Date(Date.now() + 600000).toISOString(),
-        verified_at: null,
-      },
-      error: null,
-    }));
+    (vi.mocked(supabase.from)).mockImplementation((table: string) => {
+      // wrong OTP test: the code lookup is a verification_codes query
+      if (table !== 'verification_codes') return buildChain({ data: null, error: null }) as never;
+      return buildChain({
+        data: {
+          id: 'vc1', email: 'student@test.edu', code: '123456',
+          college_id: 'c1', attempts: 1,
+          expires_at: new Date(Date.now() + 600000).toISOString(),
+          verified_at: null,
+        },
+        error: null,
+      }) as never;
+    });
 
     const result = await confirmVerification('student@test.edu', '999999', 'u1');
     expect(result.success).toBe(false);
