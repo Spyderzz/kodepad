@@ -6,11 +6,17 @@ import { config, validateConfig } from './lib/config.js';
 import { logger } from './lib/logger.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { clerkAuth } from './middleware/auth.js';
+import { rateLimit } from './middleware/rateLimit.js';
 import apiRoutes from './routes/index.js';
 import webhookRoutes from './routes/webhooks.js';
 
 const app = express();
 const server = http.createServer(app);
+
+// Anonymous callers are rate limited by `req.ip`. Behind nginx that resolves to
+// the proxy's own address unless Express is told how many hops to trust, which
+// would collapse every client into one bucket.
+app.set('trust proxy', config.trust_proxy);
 
 // ─── Config Validation ───────────────────────────────────────────
 const configWarnings = validateConfig();
@@ -48,7 +54,15 @@ app.use(
 );
 
 // Webhook route — needs raw body BEFORE json parser
-app.use('/api/v1/webhooks', express.raw({ type: 'application/json' }), webhookRoutes);
+app.use(
+  '/api/v1/webhooks',
+  rateLimit({
+    bucket: 'webhook',
+    max_requests: config.rate_limit.webhook_per_min,
+  }),
+  express.raw({ type: 'application/json' }),
+  webhookRoutes,
+);
 
 // Standard body parsing for all other routes
 app.use(express.json({ limit: '5mb' }));
@@ -67,6 +81,21 @@ app.use((req, _res, next) => {
 // ─── Clerk JWT Authentication ────────────────────────────────
 
 app.use('/api/v1', clerkAuth);
+
+// ─── Global Rate Limit ───────────────────────────────────────
+// Mounted after clerkAuth so signed-in callers are keyed by user id rather than
+// by a shared NAT address. Per-route limiters use their own buckets on top of
+// this, so a route's tighter budget is never spent by unrelated traffic.
+// Fails open: a Redis outage should degrade throttling, not the whole API.
+
+app.use(
+  '/api/v1',
+  rateLimit({
+    bucket: 'global',
+    max_requests: config.rate_limit.global_per_min,
+    fail_open: true,
+  }),
+);
 
 // ─── Routes ──────────────────────────────────────────────────
 

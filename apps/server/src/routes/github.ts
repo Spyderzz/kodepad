@@ -17,8 +17,8 @@ const router = Router();
 // Every route here spends the server's own GitHub API quota, so each is both
 // authenticated and throttled per user. The proxy reads are cheap but chatty;
 // imports walk an entire tree, so they get a much tighter budget.
-const readLimit = rateLimit({ max_requests: 30 });
-const importLimit = rateLimit({ max_requests: 5 });
+const readLimit = rateLimit({ bucket: 'github:read', max_requests: 30 });
+const importLimit = rateLimit({ bucket: 'github:import', max_requests: 5 });
 
 // ─── Helpers ───────────────────────────────────────────────────
 

@@ -623,6 +623,22 @@ export interface ServerConfig {
   node_env: string;
   client_origin: string;
 
+  /**
+   * Number of reverse-proxy hops in front of the server, passed to Express's
+   * `trust proxy`. Rate limiting keys anonymous callers by `req.ip`, which
+   * resolves to the proxy's own address unless this is set — collapsing every
+   * client into a single bucket.
+   */
+  trust_proxy: number;
+
+  /** Per-identity request ceilings, in requests per minute. */
+  rate_limit: {
+    global_per_min: number;
+    sensitive_per_min: number;
+    proxy_per_min: number;
+    webhook_per_min: number;
+  };
+
   clerk: {
     secret_key: string;
     publishable_key: string;

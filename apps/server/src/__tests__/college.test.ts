@@ -39,15 +39,8 @@ vi.mock('../services/redis.js', () => ({
   },
 }));
 
-vi.mock('../lib/config.js', () => ({
-  config: {
-    clerk: { secret_key: 'test', publishable_key: 'test', webhook_secret: 'test' },
-    supabase: { url: 'https://test.supabase.co', anon_key: 'test', service_role_key: 'test' },
-    redis: { url: 'redis://localhost:6379' },
-    judge0: { url: 'http://localhost:2358', auth_token: 'test', rate_limit_per_min: 10, timeout: 30000 },
-    groq: { api_key: 'test', model: 'test', rate_limit_per_min: 20 },
-    resend: { api_key: 're_test' },
-  },
+vi.mock('../lib/config.js', async () => ({
+  config: (await import('./fixtures/config.js')).testConfig,
 }));
 
 function buildChain(resolvedValue?: unknown) {

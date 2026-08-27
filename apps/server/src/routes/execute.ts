@@ -75,7 +75,7 @@ async function getExecContext(token: string): Promise<{
 router.post(
   '/',
   optionalAuth,
-  rateLimit({ max_requests: config.judge0.rate_limit_per_min }),
+  rateLimit({ bucket: 'execute', max_requests: config.judge0.rate_limit_per_min }),
   async (req: Request, res: Response) => {
     const { language, code, stdin, room_nanoid } = req.body as {
       language?: string;

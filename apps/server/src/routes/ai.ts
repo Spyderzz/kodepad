@@ -67,7 +67,7 @@ async function resolveDbUserId(clerkId: string): Promise<string | null> {
 router.post(
   '/complete',
   requireAuth,
-  rateLimit({ max_requests: config.groq.rate_limit_per_min }),
+  rateLimit({ bucket: 'ai:groq', max_requests: config.groq.rate_limit_per_min }),
   async (req: Request, res: Response) => {
     const { contextBefore, contextAfter, language } = req.body as {
       contextBefore?: string;
@@ -118,7 +118,7 @@ router.post(
 router.post(
   '/stream',
   requireAuth,
-  rateLimit({ max_requests: config.groq.rate_limit_per_min }),
+  rateLimit({ bucket: 'ai:groq', max_requests: config.groq.rate_limit_per_min }),
   async (req: Request, res: Response) => {
     const { contextBefore, contextAfter, language } = req.body as {
       contextBefore?: string;
@@ -169,7 +169,7 @@ router.post(
 router.post(
   '/explain',
   requireAuth,
-  rateLimit({ max_requests: config.gemini.rate_limit_per_min }),
+  rateLimit({ bucket: 'ai:gemini', max_requests: config.gemini.rate_limit_per_min }),
   async (req: Request, res: Response) => {
     const { code, language } = req.body as {
       code?: string;
@@ -233,7 +233,7 @@ router.post(
 router.post(
   '/fix',
   requireAuth,
-  rateLimit({ max_requests: config.gemini.rate_limit_per_min }),
+  rateLimit({ bucket: 'ai:gemini', max_requests: config.gemini.rate_limit_per_min }),
   async (req: Request, res: Response) => {
     const { code, language, errorMessage } = req.body as {
       code?: string;
@@ -296,7 +296,7 @@ router.post(
 router.post(
   '/test',
   requireAuth,
-  rateLimit({ max_requests: config.gemini.rate_limit_per_min }),
+  rateLimit({ bucket: 'ai:gemini', max_requests: config.gemini.rate_limit_per_min }),
   async (req: Request, res: Response) => {
     const { code, language } = req.body as {
       code?: string;
@@ -362,7 +362,7 @@ router.post(
 router.post(
   '/implement',
   requireAuth,
-  rateLimit({ max_requests: config.gemini.rate_limit_per_min }),
+  rateLimit({ bucket: 'ai:gemini', max_requests: config.gemini.rate_limit_per_min }),
   async (req: Request, res: Response) => {
     const userId = ((req as unknown as Record<string, unknown>).user as { sub?: string })?.sub;
     if (!userId) {

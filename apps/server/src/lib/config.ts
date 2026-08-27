@@ -27,6 +27,24 @@ export const config: ServerConfig = {
   node_env: optional('NODE_ENV', 'development'),
   client_origin: optional('CLIENT_ORIGIN', 'http://localhost:5173'),
 
+  // Behind nginx on the Droplet this is 1. Left at 0 in development where the
+  // server is reached directly. Set it too high and clients can spoof their own
+  // IP via X-Forwarded-For, defeating IP-keyed rate limits.
+  trust_proxy: optionalInt('TRUST_PROXY', 0),
+
+  rate_limit: {
+    // Broad per-identity ceiling on the whole API. Generous enough for a busy
+    // room session; low enough that a single caller cannot flood the server.
+    global_per_min: optionalInt('RATE_LIMIT_GLOBAL', 300),
+    // Abuse-sensitive flows: OTP requests, OTP confirmation, admin actions.
+    sensitive_per_min: optionalInt('RATE_LIMIT_SENSITIVE', 10),
+    // Recording/asset proxy — one page view fans out into many range requests.
+    proxy_per_min: optionalInt('RATE_LIMIT_PROXY', 120),
+    // Clerk webhook deliveries, keyed by source IP. Svix retries on failure, so
+    // this only needs to bound a flood, not shape normal traffic.
+    webhook_per_min: optionalInt('RATE_LIMIT_WEBHOOK', 120),
+  },
+
   clerk: {
     secret_key: required('CLERK_SECRET_KEY'),
     publishable_key: required('CLERK_PUBLISHABLE_KEY'),

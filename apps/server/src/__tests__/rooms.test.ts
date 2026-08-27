@@ -16,21 +16,8 @@ vi.mock('../services/clerk.js', () => ({
   verifyToken: vi.fn().mockResolvedValue({ sub: 'clerk_user1', email: 'test@test.com' }),
 }));
 
-vi.mock('../lib/config.js', () => ({
-  config: {
-    port: 3001,
-    node_env: 'test',
-    client_origin: 'http://localhost:5173',
-    clerk: { secret_key: 'test', publishable_key: 'test', webhook_secret: 'test' },
-    supabase: { url: 'https://test.supabase.co', anon_key: 'test', service_role_key: 'test' },
-    redis: { url: 'redis://localhost:6379' },
-    judge0: { url: 'http://localhost:2358', auth_token: 'test', rate_limit_per_min: 10, timeout: 30000 },
-    groq: { api_key: 'test', model: 'test', rate_limit_per_min: 20 },
-    resend: { api_key: 're_test' },
-    gemini: { api_key: 'test', free_model: 'gemini-2.0-flash', pro_model: 'gemini-2.0-pro', rate_limit_per_min: 30 },
-    admin: { clerk_ids: [] },
-    spaces: { region: 'nyc3', bucket: 'test', access_key: '', secret_key: '', cdn_url: '' },
-  },
+vi.mock('../lib/config.js', async () => ({
+  config: (await import('./fixtures/config.js')).testConfig,
 }));
 
 // ─── Test App Setup ───────────────────────────────────────────
