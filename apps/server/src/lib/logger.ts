@@ -31,7 +31,7 @@ export const logger = winston.createLogger({
 if (config.node_env === 'production') {
   logger.add(
     new winston.transports.File({
-      filename: 'logs/error.log',
+      filename: path.join(LOG_DIR, 'error.log'),
       level: 'error',
       maxsize: 10 * 1024 * 1024, // 10 MB
       maxFiles: 5,
@@ -39,7 +39,7 @@ if (config.node_env === 'production') {
   );
   logger.add(
     new winston.transports.File({
-      filename: 'logs/combined.log',
+      filename: path.join(LOG_DIR, 'combined.log'),
       maxsize: 10 * 1024 * 1024,
       maxFiles: 5,
     }),
