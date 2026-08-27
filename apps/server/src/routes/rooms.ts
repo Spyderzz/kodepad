@@ -1068,12 +1068,18 @@ router.post('/:nanoid/locks', requireAuth, async (req, res, next) => {
       return;
     }
 
-    // Validate no overlap with existing locks
-    const { data: existingLocks, error: overlapError } = await supabase
+    // Two ranges overlap when each starts at or before the other ends, so the
+    // predicate is a conjunction. Expressing it as `.or(...)` matched a lock
+    // satisfying *either* half — true for practically every row — so the
+    // database returned the room's entire lock set and a JS pass narrowed it
+    // afterwards. Pushing the real predicate down makes the returned rows the
+    // conflicting ones.
+    const { data: overlaps, error: overlapError } = await supabase
       .from('line_locks')
       .select('id, start_line, end_line')
       .eq('room_id', room.id)
-      .or(`start_line.lte.${end_line},end_line.gte.${start_line}`);
+      .lte('start_line', end_line)
+      .gte('end_line', start_line);
 
     if (overlapError) {
       logger.error('Failed to check lock overlap', { error: overlapError.message, room_id: room.id });
@@ -1084,13 +1090,7 @@ router.post('/:nanoid/locks', requireAuth, async (req, res, next) => {
       return;
     }
 
-    // Proper overlap: a lock overlaps if existing.start_line <= new.end_line
-    // AND existing.end_line >= new.start_line
-    const overlaps = (existingLocks ?? []).filter(
-      (l) => l.start_line <= end_line && l.end_line >= start_line,
-    );
-
-    if (overlaps.length > 0) {
+    if ((overlaps ?? []).length > 0) {
       res.status(409).json({
         success: false,
         error: {

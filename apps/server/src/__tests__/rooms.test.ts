@@ -78,6 +78,11 @@ function makeDb(results: Array<unknown>) {
     neq: vi.fn().mockReturnThis(),
     is: vi.fn().mockReturnThis(),
     or: vi.fn().mockReturnThis(),
+    lt: vi.fn().mockReturnThis(),
+    lte: vi.fn().mockReturnThis(),
+    gt: vi.fn().mockReturnThis(),
+    gte: vi.fn().mockReturnThis(),
+    in: vi.fn().mockReturnThis(),
     order: vi.fn().mockReturnThis(),
     limit: vi.fn().mockReturnThis(),
     range: vi.fn().mockReturnThis(),
@@ -87,6 +92,7 @@ function makeDb(results: Array<unknown>) {
   };
 
   mockSupabase.from.mockReturnValue(chain);
+  return chain;
 }
 
 // ─── Tests ────────────────────────────────────────────────────
@@ -360,6 +366,27 @@ describe('Room System — HTTP Integration', () => {
 
       expect(res.status).toBe(409);
       expect(res.body.error.code).toBe('LOCK_OVERLAP');
+    });
+
+    it('POST :nanoid/locks — asks the database for overlapping locks only', async () => {
+      const chain = makeDb([
+        { data: mockRoom, error: null },
+        { data: { id: 'u1' }, error: null },
+        { data: { role: 'owner' }, error: null },
+        { data: [], error: null },
+        { data: { id: 'lk1' }, error: null },
+      ]);
+
+      await request(app)
+        .post('/api/v1/rooms/abc123def456/locks')
+        .set('Authorization', 'Bearer test_token')
+        .send({ start_line: 15, end_line: 25, lock_type: 'hard' });
+
+      // Overlap is a conjunction. An `.or()` here matches nearly every lock in
+      // the room, so the filter has to be pushed down as two bounds instead.
+      expect(chain.or).not.toHaveBeenCalled();
+      expect(chain.lte).toHaveBeenCalledWith('start_line', 25);
+      expect(chain.gte).toHaveBeenCalledWith('end_line', 15);
     });
 
     it('DELETE :nanoid/locks/:lockId — removes lock', async () => {
