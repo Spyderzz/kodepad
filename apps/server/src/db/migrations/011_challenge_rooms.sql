@@ -1,4 +1,4 @@
--- Kodepad Migration 010: Challenge Rooms
+-- Kodepad Migration 011: Challenge Rooms
 -- Question bank, candidate sessions, submissions + room challenge columns.
 -- Safe for repeated runs (idempotent via IF NOT EXISTS).
 
