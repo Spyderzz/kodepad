@@ -47,11 +47,12 @@ export function useChallengeYjs({ roomNanoid, candidateDbUserId }: UseChallengeY
     let disposed = false;
     let wsProvider: WebsocketProvider | null = null;
 
-    // Build WS URL with optional candidate param
+    // Build WS URL with optional candidate param.
+    // `port` already carries its colon, so it interpolates as-is.
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const host = window.location.hostname;
     const port = window.location.port ? `:${window.location.port}` : '';
-    const base = `${protocol}//${host}${port ? `:${port}` : ''}/ws/challenge/${roomNanoid}`;
+    const base = `${protocol}//${host}${port}/ws/challenge/${roomNanoid}`;
 
     const connect = async () => {
       let token: string | null = null;

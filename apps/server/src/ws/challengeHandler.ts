@@ -10,7 +10,6 @@
  */
 import type { IncomingMessage } from 'node:http';
 import type { WebSocket } from 'ws';
-import * as Y from 'yjs';
 import { setupWSConnection, docs as yDocs } from 'y-websocket/bin/utils';
 import { supabase } from '../services/supabase.js';
 import { verifyToken } from '../services/clerk.js';
@@ -109,20 +108,17 @@ export async function handleChallengeConnection(
       return;
     }
 
-    // Get or create per-candidate doc
-    let doc = yDocs.get(docKey) as Y.Doc | undefined;
-    if (!doc) {
-      doc = new Y.Doc();
-      yDocs.set(docKey, doc as unknown as import('y-websocket/bin/utils').WSSharedDoc);
-    }
-
     // Register room reference for cleanup
     if (!challengeRooms.has(docKey)) {
       challengeRooms.set(docKey, roomId);
     }
 
-    // Relay via y-websocket
-    setupWSConnection(ws, req, { gc: true });
+    // Relay via y-websocket, which creates the per-candidate WSSharedDoc under
+    // `docKey` if it does not exist yet. Passing `docName` is essential: left to
+    // default, y-websocket derives the name from req.url — `ws/challenge/{roomNanoid}`,
+    // identical for every candidate in the room — collapsing them all onto one
+    // shared document.
+    setupWSConnection(ws, req, { docName: docKey, gc: true });
 
     logger.debug('Challenge Yjs connection established', {
       room: roomNanoid,

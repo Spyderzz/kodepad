@@ -12,6 +12,12 @@ import type { ShowcaseWithAnnotations, ShowcaseAnnotation } from '@kodepad/share
 const isPreviewUnpublished = (showcase: ShowcaseWithAnnotations | null, editMode: boolean): boolean =>
   !!showcase && !showcase.is_published && editMode;
 
+// How much recording either side of the playhead the replay doc is built from,
+// and how far the playhead may drift before we rebuild. Reloading at half the
+// window keeps at least RELOAD_AFTER_MS of lookahead buffered at all times.
+const REPLAY_WINDOW_MS = 30_000;
+const RELOAD_AFTER_MS = REPLAY_WINDOW_MS / 2;
+
 // Reused timeline control — compact version without full-width bar
 function formatTime(ms: number): string {
   const s = Math.floor(ms / 1000);
@@ -37,6 +43,9 @@ export default function ShowcasePage() {
   const [playbackSpeed, setPlaybackSpeed] = useState(1);
   const animationRef = useRef<number | undefined>(undefined);
   const docRef = useRef<Y.Doc | null>(null);
+  // Playhead position the replay window was last built around. -Infinity so the
+  // first drift check always loads a window.
+  const lastLoadedRef = useRef<number>(Number.NEGATIVE_INFINITY);
 
   // Determine if we're the owner viewing an unpublished showcase (edit mode only)
   const isOwner = isPreviewUnpublished(showcase, isEditMode);
@@ -64,13 +73,10 @@ export default function ShowcasePage() {
     if (meta?.duration_ms) setDuration(meta.duration_ms);
   }, [meta]);
 
-  // ── Replay range on scrub ───────────────────────────────────
-  const handleScrub = useCallback((time: number) => {
-    setCurrentTime(time);
-    const ts = (showcase?.annotations?.[0]?.timestamp_offset_ms) ?? 0;
-    // Base timestamp offset: use first annotation or 0
-    void ts;
-    replayRange(Math.max(0, time - 30000), time + 30000)
+  // ── Rebuild the replay doc around a timestamp ───────────────
+  const loadRange = useCallback((time: number) => {
+    lastLoadedRef.current = time;
+    replayRange(Math.max(0, time - REPLAY_WINDOW_MS), time + REPLAY_WINDOW_MS)
       .then((doc) => {
         if (doc) {
           docRef.current = doc;
@@ -80,32 +86,47 @@ export default function ShowcasePage() {
       .catch(console.error);
   }, [replayRange]);
 
+  // ── Scrub / jump: move the playhead and rebuild immediately ─
+  const handleScrub = useCallback((time: number) => {
+    setCurrentTime(time);
+    loadRange(time);
+  }, [loadRange]);
+
   // ── Playback loop ───────────────────────────────────────────
+  // Advances the clock from real elapsed time, so playback stays accurate
+  // regardless of frame rate. The updater is pure — it neither fetches nor
+  // calls another setter; rebuilding the doc is the drift effect's job, which
+  // costs one rebuild per RELOAD_AFTER_MS instead of one per frame.
   useEffect(() => {
     if (!isPlaying) return;
-    const step = () => {
+    let last = performance.now();
+    const step = (now: number) => {
+      const elapsed = (now - last) * playbackSpeed;
+      last = now;
       setCurrentTime((prev) => {
-        const next = prev + (16 * playbackSpeed);
-        if (next >= duration) {
-          setIsPlaying(false);
-          return duration;
-        }
-        handleScrub(next);
-        return next;
+        const next = Math.round(prev + elapsed);
+        return duration > 0 ? Math.min(next, duration) : next;
       });
       animationRef.current = requestAnimationFrame(step);
     };
     animationRef.current = requestAnimationFrame(step);
     return () => { if (animationRef.current) cancelAnimationFrame(animationRef.current); };
-  }, [isPlaying, playbackSpeed, duration, handleScrub]);
+  }, [isPlaying, playbackSpeed, duration]);
+
+  // ── Stop at the end of the recording ────────────────────────
+  useEffect(() => {
+    if (isPlaying && duration > 0 && currentTime >= duration) setIsPlaying(false);
+  }, [isPlaying, currentTime, duration]);
+
+  // ── Refresh the replay window once the playhead drifts out ──
+  useEffect(() => {
+    if (!isPlaying) return;
+    if (Math.abs(currentTime - lastLoadedRef.current) < RELOAD_AFTER_MS) return;
+    loadRange(currentTime);
+  }, [isPlaying, currentTime, loadRange]);
 
   // ── Jump to annotation ──────────────────────────────────────
-  const handleJumpTo = useCallback((timestamp: number) => {
-    setCurrentTime(timestamp);
-    replayRange(Math.max(0, timestamp - 30000), timestamp + 30000)
-      .then((doc) => { if (doc) { docRef.current = doc; setPlaybackDoc(doc); } })
-      .catch(console.error);
-  }, [replayRange]);
+  const handleJumpTo = handleScrub;
 
   // ── Add annotation (owner, edit mode) ───────────────────────
   const [annotationLabel, setAnnotationLabel] = useState('');

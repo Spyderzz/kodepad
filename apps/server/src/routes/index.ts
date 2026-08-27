@@ -33,10 +33,12 @@ router.use('/colleges', collegeCommunityRoutes);
 router.use('/github', githubRoutes);
 router.use('/execute', executeRoutes);
 router.use('/ai', aiRoutes);
-router.use('/users', profilesRoutes);
-router.use('/profile', profilesRoutes);
+// profiles.ts and challenge.ts declare their own full paths
+// (`/users/@:slug`, `/profile/...`, `/rooms/:nanoid/challenge/...`),
+// so they mount at the root to avoid a doubled prefix.
+router.use('/', profilesRoutes);
+router.use('/', challengeRoutes);
 router.use('/rooms', reportsRoutes);
-router.use('/rooms', challengeRoutes);
 router.use('/', showcasesRoutes);
 // Webhooks are mounted separately in index.ts with raw body parser
 
