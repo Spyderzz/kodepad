@@ -291,6 +291,37 @@ describe('College Verification', () => {
     expect(result.message).toContain('Verification failed');
   });
 
+  it('gives every concurrent guess its own attempt number', async () => {
+    const { confirmVerification } = await import('../services/college.js');
+    const { supabase } = await import('../services/supabase.js');
+
+    // Every request reads the same row, and it says zero attempts spent — which
+    // is exactly why the count cannot be derived from it.
+    vi.mocked(supabase.from).mockImplementation(() =>
+      buildChain({ data: otpRow(), error: null }) as never);
+
+    // Stands in for the row lock the real UPDATE takes: one caller at a time,
+    // each leaving with a number nobody else got.
+    let spent = 0;
+    vi.mocked(supabase.rpc).mockImplementation(
+      () => Promise.resolve({ data: ++spent, error: null }) as never);
+
+    const guesses = await Promise.all(
+      Array.from({ length: 5 }, () => confirmVerification('student@test.edu', '999999', 'u1')),
+    );
+
+    expect(spent).toBe(5);
+    // Five distinct countdowns. The old read-compare-write produced five copies
+    // of "4 attempt(s) remaining" and left the row at 1.
+    expect(new Set(guesses.map((g) => g.message))).toEqual(new Set([
+      'Incorrect code. 4 attempt(s) remaining.',
+      'Incorrect code. 3 attempt(s) remaining.',
+      'Incorrect code. 2 attempt(s) remaining.',
+      'Incorrect code. 1 attempt(s) remaining.',
+      'Too many incorrect attempts. Please request a new code.',
+    ]));
+  });
+
   it('rejects a correct code whose row was claimed concurrently', async () => {
     const { confirmVerification } = await import('../services/college.js');
     await mockConfirmFlow({ claimed: false });
