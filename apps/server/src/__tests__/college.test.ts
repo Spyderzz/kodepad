@@ -13,7 +13,7 @@ vi.mock('../services/resend.js', () => ({
 }));
 
 vi.mock('../services/supabase.js', () => ({
-  supabase: { from: vi.fn() },
+  supabase: { from: vi.fn(), rpc: vi.fn() },
 }));
 
 const redisStore = new Map<string, { value: string; ttl: number; expires: number }>();
@@ -43,7 +43,7 @@ vi.mock('../lib/config.js', async () => ({
   config: (await import('./fixtures/config.js')).testConfig,
 }));
 
-function buildChain(resolvedValue?: unknown) {
+function buildChain(resolvedValue?: unknown, updates?: Record<string, unknown>[]) {
   const thenFn = resolvedValue
     ? vi.fn((resolve: (v: unknown) => unknown) => resolve(resolvedValue))
     : vi.fn((resolve: (v: unknown) => unknown) => resolve({ data: null, error: null }));
@@ -51,7 +51,10 @@ function buildChain(resolvedValue?: unknown) {
   const chain = {
     select: vi.fn(() => chain),
     insert: vi.fn(() => chain),
-    update: vi.fn(() => chain),
+    update: vi.fn((payload?: Record<string, unknown>) => {
+      if (updates && payload) updates.push(payload);
+      return chain;
+    }),
     upsert: vi.fn(() => chain),
     delete: vi.fn(() => chain),
     eq: vi.fn(() => chain),
@@ -71,6 +74,65 @@ function buildChain(resolvedValue?: unknown) {
   };
   return chain;
 }
+
+/** The `verification_codes` row a confirm run finds, unless a test says otherwise. */
+function otpRow(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'vc1',
+    email: 'student@test.edu',
+    code: '123456',
+    college_id: 'c1',
+    attempts: 0,
+    expires_at: new Date(Date.now() + 600000).toISOString(),
+    verified_at: null,
+    ...overrides,
+  };
+}
+
+/**
+ * Wire the Supabase mock for one `confirmVerification` run.
+ *
+ * The function touches `verification_codes` twice — once to find the newest
+ * unverified code, once to claim it — so the mock has to tell those apart by
+ * call order. `updates` collects every write payload, which is how a test
+ * checks that the attempt counter is no longer maintained from here.
+ */
+async function mockConfirmFlow(opts: {
+  row?: Record<string, unknown> | null;
+  claimed?: boolean;
+  attempt?: number | null;
+  attemptError?: string;
+} = {}) {
+  const { supabase } = await import('../services/supabase.js');
+  const { row = otpRow(), claimed = true, attempt = 1, attemptError } = opts;
+  const updates: Record<string, unknown>[] = [];
+  const chains: ReturnType<typeof buildChain>[] = [];
+  let codeCalls = 0;
+
+  vi.mocked(supabase.from).mockImplementation((table: string) => {
+    let resolved: unknown = { data: null, error: null };
+    if (table === 'verification_codes') {
+      codeCalls++;
+      resolved = codeCalls === 1
+        ? { data: row, error: null }
+        : { data: claimed ? { id: 'vc1' } : null, error: null };
+    } else if (table === 'colleges') {
+      resolved = { data: { id: 'c1', name: 'Test University' }, error: null };
+    }
+    const chain = buildChain(resolved, updates);
+    chains.push(chain);
+    return chain as never;
+  });
+
+  vi.mocked(supabase.rpc).mockResolvedValue(
+    (attemptError
+      ? { data: null, error: { message: attemptError } }
+      : { data: attempt, error: null }) as never,
+  );
+
+  return { updates, chains, rpc: vi.mocked(supabase.rpc) };
+}
+
 
 // ─── Tests ────────────────────────────────────────────────────
 
@@ -135,26 +197,7 @@ describe('College Verification', () => {
 
   it('confirms OTP and marks user as verified', async () => {
     const { confirmVerification } = await import('../services/college.js');
-    const { supabase } = await import('../services/supabase.js');
-
-    let callCount = 0;
-    (vi.mocked(supabase.from)).mockImplementation((table: string) => {
-      callCount++;
-      if (callCount === 1 && table === 'verification_codes') {
-        // verification_codes query: select().eq().is().order().limit().maybeSingle()
-        return buildChain({
-          data: {
-            id: 'vc1', email: 'student@test.edu', code: '123456',
-            college_id: 'c1', attempts: 0,
-            expires_at: new Date(Date.now() + 600000).toISOString(),
-            verified_at: null,
-          },
-          error: null,
-        }) as never;
-      }
-      // remaining calls: update, upsert etc.
-      return buildChain({ data: null, error: null }) as never;
-    });
+    await mockConfirmFlow();
 
     const result = await confirmVerification('student@test.edu', '123456', 'u1');
     expect(result.success).toBe(true);
@@ -163,21 +206,7 @@ describe('College Verification', () => {
 
   it('rejects wrong OTP code', async () => {
     const { confirmVerification } = await import('../services/college.js');
-    const { supabase } = await import('../services/supabase.js');
-
-    (vi.mocked(supabase.from)).mockImplementation((table: string) => {
-      // wrong OTP test: the code lookup is a verification_codes query
-      if (table !== 'verification_codes') return buildChain({ data: null, error: null }) as never;
-      return buildChain({
-        data: {
-          id: 'vc1', email: 'student@test.edu', code: '123456',
-          college_id: 'c1', attempts: 1,
-          expires_at: new Date(Date.now() + 600000).toISOString(),
-          verified_at: null,
-        },
-        error: null,
-      }) as never;
-    });
+    await mockConfirmFlow({ row: otpRow({ attempts: 1 }), attempt: 2 });
 
     const result = await confirmVerification('student@test.edu', '999999', 'u1');
     expect(result.success).toBe(false);
@@ -199,23 +228,89 @@ describe('College Verification', () => {
 
   it.each(wrongCodes)('rejects %s (%s) without throwing', async (_label, submitted) => {
     const { confirmVerification } = await import('../services/college.js');
-    const { supabase } = await import('../services/supabase.js');
-
-    (vi.mocked(supabase.from)).mockImplementation((table: string) => {
-      if (table !== 'verification_codes') return buildChain({ data: null, error: null }) as never;
-      return buildChain({
-        data: {
-          id: 'vc1', email: 'student@test.edu', code: '123456',
-          college_id: 'c1', attempts: 0,
-          expires_at: new Date(Date.now() + 600000).toISOString(),
-          verified_at: null,
-        },
-        error: null,
-      }) as never;
-    });
+    await mockConfirmFlow();
 
     const result = await confirmVerification('student@test.edu', submitted, 'u1');
     expect(result.success).toBe(false);
+  });
+
+  // ─── Attempt accounting ─────────────────────────────────────
+  //
+  // The counter belongs to the database. Incrementing it from here meant
+  // reading, comparing, then writing `attempts + 1`, and concurrent requests
+  // all read the same value — the cap counted rounds of guessing rather than
+  // guesses, which puts a six-digit code within reach of a parallel guesser.
+
+  it('spends an attempt through the database instead of writing the count itself', async () => {
+    const { confirmVerification } = await import('../services/college.js');
+    const { updates, rpc } = await mockConfirmFlow();
+
+    await confirmVerification('student@test.edu', '999999', 'u1');
+
+    expect(rpc).toHaveBeenCalledWith('consume_otp_attempt', { p_code_id: 'vc1' });
+    expect(updates.some((u) => 'attempts' in u)).toBe(false);
+  });
+
+  it('counts down from the attempt number the database returned', async () => {
+    const { confirmVerification } = await import('../services/college.js');
+    // Five attempts allowed; this is the third to be spent.
+    await mockConfirmFlow({ attempt: 3 });
+
+    const result = await confirmVerification('student@test.edu', '999999', 'u1');
+    expect(result.message).toContain('2 attempt(s) remaining');
+  });
+
+  it('refuses once the database reports the cap is spent', async () => {
+    const { confirmVerification } = await import('../services/college.js');
+    await mockConfirmFlow({ attempt: 6 });
+
+    // The correct code must not get through on an attempt past the cap.
+    const result = await confirmVerification('student@test.edu', '123456', 'u1');
+    expect(result.success).toBe(false);
+    expect(result.message).toContain('Too many incorrect attempts');
+  });
+
+  it('treats a code with nothing left to spend as already used', async () => {
+    const { confirmVerification } = await import('../services/college.js');
+    // The RPC returns no row when it finds the code already verified.
+    await mockConfirmFlow({ attempt: null });
+
+    const result = await confirmVerification('student@test.edu', '123456', 'u1');
+    expect(result.success).toBe(false);
+    expect(result.message).toContain('already been used');
+  });
+
+  it('fails closed when the attempt cannot be recorded', async () => {
+    const { confirmVerification } = await import('../services/college.js');
+    await mockConfirmFlow({ attemptError: 'function consume_otp_attempt does not exist' });
+
+    // An unrecorded attempt is a free guess, so the request has to fail rather
+    // than fall through to the comparison.
+    const result = await confirmVerification('student@test.edu', '123456', 'u1');
+    expect(result.success).toBe(false);
+    expect(result.message).toContain('Verification failed');
+  });
+
+  it('rejects a correct code whose row was claimed concurrently', async () => {
+    const { confirmVerification } = await import('../services/college.js');
+    await mockConfirmFlow({ claimed: false });
+
+    // Two requests can both pass the comparison; only the one that wins the
+    // guarded update gets to verify the account.
+    const result = await confirmVerification('student@test.edu', '123456', 'u1');
+    expect(result.success).toBe(false);
+    expect(result.message).toContain('already been used');
+  });
+
+  it('marks the code verified only while it is still unclaimed', async () => {
+    const { confirmVerification } = await import('../services/college.js');
+    const { chains } = await mockConfirmFlow();
+
+    await confirmVerification('student@test.edu', '123456', 'u1');
+
+    const claim = chains.find((chain) =>
+      chain.update.mock.calls.some((call) => call[0] && 'verified_at' in call[0]));
+    expect(claim?.is).toHaveBeenCalledWith('verified_at', null);
   });
 
   it('returns verification status for verified user', async () => {
