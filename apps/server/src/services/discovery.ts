@@ -11,6 +11,35 @@ import { logger } from '../lib/logger.js';
 const TRENDING_KEY = 'room:trending';
 const ACTIVITY_TTL = 120; // 2 min TTL for individual activity keys
 
+const MAX_SEARCH_LENGTH = 80;
+
+/**
+ * Reduce a caller-supplied search term to something safe to interpolate into a
+ * PostgREST filter string.
+ *
+ * `or=(a,b)` is a grammar, not a value slot: `,` separates conditions, `.`
+ * separates column from operator from value, `()` groups, and `"` quotes. A term
+ * dropped in raw can therefore close the filter it sits in and append its own —
+ * `foo,room_type.eq.private,title.ilike.` turns one title match into a probe of
+ * any column on the table. `%` and `*` are LIKE wildcards that PostgREST gives
+ * no way to escape, so a bare `%` matches every row.
+ *
+ * Each of those characters becomes `_`, LIKE's single-character wildcard, rather
+ * than being dropped: "node.js" still matches "node.js", and nothing the caller
+ * sends reaches the grammar.
+ */
+export function sanitizeSearchTerm(raw: unknown): string | null {
+  // `?q=a&q=b` arrives as an array, `?q[x]=1` as an object — neither is a term.
+  if (typeof raw !== 'string') return null;
+
+  const trimmed = raw.trim().slice(0, MAX_SEARCH_LENGTH);
+  if (!trimmed) return null;
+
+  return trimmed
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/[,.:()"\\%*]/g, '_');
+}
+
 /**
  * Record an activity event in a room (joins, messages, reactions).
  * Increments the room's trending score in a Redis sorted set.
@@ -82,7 +111,10 @@ export async function discoverRooms(params: {
   tab?: string;
   language?: string;
   college_id?: string;
-  q?: string;
+  // Typed loosely on purpose: this arrives from `req.query`, where Express hands
+  // back an array for a repeated key and an object for a bracketed one. The
+  // sanitizer rejects both rather than trusting the route's cast.
+  q?: unknown;
   limit?: number;
   offset?: number;
   userId?: string | null;
@@ -170,7 +202,10 @@ export async function discoverRooms(params: {
   }
 
   if (params.q) {
-    query = query.or(`title.ilike.%${params.q}%,description.ilike.%${params.q}%`);
+    const search = sanitizeSearchTerm(params.q);
+    if (search) {
+      query = query.or(`title.ilike.%${search}%,description.ilike.%${search}%`);
+    }
   }
 
   const { data: rooms, error, count } = await query

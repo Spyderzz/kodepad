@@ -56,7 +56,7 @@ router.get('/', optionalAuth, async (req, res, next) => {
       tab: req.query.tab as string | undefined,
       language: req.query.language as string | undefined,
       college_id: collegeId,
-      q: req.query.q as string | undefined,
+      q: req.query.q,
       limit: parseInt(req.query.limit as string) || 20,
       offset: parseInt(req.query.offset as string) || 0,
       userId: userClaims?.sub ?? null,
