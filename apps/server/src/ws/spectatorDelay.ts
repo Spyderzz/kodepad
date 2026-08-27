@@ -23,12 +23,20 @@ export class SpectatorDelay {
   private delayMs: number;
   private buffer: BufferedUpdate[] = [];
   private delayedDoc: Y.Doc;
+  private ownsDelayedDoc: boolean;
   private tickInterval: ReturnType<typeof setInterval> | null = null;
   private lastAppliedIndex: number = 0;
 
-  constructor(delayMs: number = 7000) {
+  /**
+   * @param delayMs  Delay applied to spectator updates, clamped to 5-60s.
+   * @param delayedDoc  Optional externally-owned doc to apply delayed updates
+   *   to. Callers pass the shared doc that spectator connections sync against;
+   *   when omitted a private doc is created and owned by this instance.
+   */
+  constructor(delayMs: number = 7000, delayedDoc?: Y.Doc) {
     this.delayMs = Math.max(5000, Math.min(60000, delayMs)); // Clamp to 5-60s
-    this.delayedDoc = new Y.Doc();
+    this.delayedDoc = delayedDoc ?? new Y.Doc();
+    this.ownsDelayedDoc = delayedDoc === undefined;
 
     // Tick every 100ms to advance the spectator cursor
     this.tickInterval = setInterval(() => this.tick(), 100);
@@ -116,7 +124,11 @@ export class SpectatorDelay {
       clearInterval(this.tickInterval);
       this.tickInterval = null;
     }
-    this.delayedDoc.destroy();
+    // Only tear down the delayed doc if we created it. A caller-supplied doc is
+    // registered in y-websocket's docs map and outlives this instance.
+    if (this.ownsDelayedDoc) {
+      this.delayedDoc.destroy();
+    }
     this.buffer = [];
     this.lastAppliedIndex = 0;
   }

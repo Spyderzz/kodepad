@@ -9,11 +9,28 @@
 import type { IncomingMessage } from 'node:http';
 import type { WebSocket } from 'ws';
 import * as Y from 'yjs';
-import { setupWSConnection, docs as yDocs } from 'y-websocket/bin/utils';
+import { setupWSConnection, getYDoc, docs as yDocs } from 'y-websocket/bin/utils';
 import type { WSSharedDoc } from 'y-websocket/bin/utils';
 import type { AwarenessUser, YjsUpdateOrigin } from '@kodepad/shared';
 
 const yDocsMap = yDocs as Map<string, WSSharedDoc | Y.Doc>;
+
+/**
+ * Names under which a room's docs are registered in y-websocket's `docs` map.
+ *
+ * These MUST be the names passed to `setupWSConnection`. If they diverge,
+ * y-websocket falls back to deriving the name from the request URL and silently
+ * serves a second, empty document — clients sync against it while snapshots,
+ * recording, and idle-cleanup all observe the untouched original.
+ */
+export function liveDocName(roomNanoid: string): string {
+  return roomNanoid;
+}
+
+export function delayedDocName(roomNanoid: string): string {
+  return `${roomNanoid}:delayed`;
+}
+
 import { supabase } from '../services/supabase.js';
 import { verifyToken } from '../services/clerk.js';
 import { logger } from '../lib/logger.js';
@@ -145,42 +162,63 @@ async function validateRoomAccess(
 
 /**
  * Get or create the Yjs document state for a room.
+ *
+ * Concurrent first-connections are coalesced onto one init promise: the awaited
+ * snapshot restore below would otherwise let two connections each build their
+ * own snapshot interval and recording buffer for the same room.
  */
-async function getOrCreateRoomDoc(roomNanoid: string, roomInfo: RoomInfo): Promise<Y.Doc> {
-  let state = roomStates.get(roomNanoid);
-  if (state) return state.yDoc;
+const roomInitPromises = new Map<string, Promise<Y.Doc>>();
 
-  const yDoc = new Y.Doc();
+async function getOrCreateRoomDoc(roomNanoid: string, roomInfo: RoomInfo): Promise<Y.Doc> {
+  const existing = roomStates.get(roomNanoid);
+  if (existing) return existing.yDoc;
+
+  const inflight = roomInitPromises.get(roomNanoid);
+  if (inflight) return inflight;
+
+  const init = initRoomDoc(roomNanoid, roomInfo).finally(() => {
+    roomInitPromises.delete(roomNanoid);
+  });
+  roomInitPromises.set(roomNanoid, init);
+  return init;
+}
+
+async function initRoomDoc(roomNanoid: string, roomInfo: RoomInfo): Promise<Y.Doc> {
+  // Obtain the doc through y-websocket so it is a WSSharedDoc registered under
+  // liveDocName() — the same object setupWSConnection will resolve for clients.
+  const yDoc = getYDoc(liveDocName(roomNanoid), true);
+
+  // Spectators sync against a separate shared doc that the delay buffer feeds.
   const spectatorDelay = roomInfo.spectator_delay > 0
-    ? new SpectatorDelay(roomInfo.spectator_delay * 1000)
+    ? new SpectatorDelay(
+        roomInfo.spectator_delay * 1000,
+        getYDoc(delayedDocName(roomNanoid), true),
+      )
     : null;
 
-  // Restore from latest Supabase snapshot on server restart
-  supabase
-    .from('room_snapshots')
-    .select('ydoc_state')
-    .eq('room_id', roomInfo.id)
-    .order('created_at', { ascending: false })
-    .limit(1)
-    .maybeSingle()
-    .then(({ data: snapshot, error }) => {
-      if (error) {
-        logger.warn('Error fetching Yjs snapshot for restore', { error: error.message, room: roomNanoid });
-        return;
-      }
-      if (snapshot?.ydoc_state) {
-        try {
-          const state = new Uint8Array((snapshot.ydoc_state as unknown as number[]));
-          Y.applyUpdate(yDoc, state);
-          logger.info('Restored Yjs doc from snapshot', { room: roomNanoid });
-        } catch (err) {
-          logger.warn('Failed to restore Yjs snapshot — starting fresh', {
-            error: (err as Error).message,
-            room: roomNanoid,
-          });
-        }
-      }
+  // Restore from the latest Supabase snapshot before any client syncs.
+  try {
+    const { data: snapshot, error } = await supabase
+      .from('room_snapshots')
+      .select('ydoc_state')
+      .eq('room_id', roomInfo.id)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (error) {
+      logger.warn('Error fetching Yjs snapshot for restore', { error: error.message, room: roomNanoid });
+    } else if (snapshot?.ydoc_state) {
+      const restored = new Uint8Array((snapshot.ydoc_state as unknown as number[]));
+      Y.applyUpdate(yDoc, restored);
+      logger.info('Restored Yjs doc from snapshot', { room: roomNanoid });
+    }
+  } catch (err) {
+    logger.warn('Failed to restore Yjs snapshot — starting fresh', {
+      error: (err as Error).message,
+      room: roomNanoid,
     });
+  }
 
   // Periodic snapshot to Supabase (every 60s)
   const snapshotInterval = setInterval(async () => {
@@ -212,7 +250,14 @@ async function getOrCreateRoomDoc(roomNanoid: string, roomInfo: RoomInfo): Promi
     });
   });
 
-  state = { info: roomInfo, yDoc, spectatorDelay, snapshotInterval, flushInterval: null, lastActive: Date.now() };
+  const state = {
+    info: roomInfo,
+    yDoc: yDoc as Y.Doc,
+    spectatorDelay,
+    snapshotInterval,
+    flushInterval: null as ReturnType<typeof setInterval> | null,
+    lastActive: Date.now(),
+  };
   roomStates.set(roomNanoid, state);
   setRoomState(roomNanoid, { info: roomInfo, yDoc });
 
@@ -245,7 +290,8 @@ export function handleYjsConnection(
     }
 
     const { room, user } = result;
-    const yDoc = await getOrCreateRoomDoc(roomNanoid, room);
+    // Ensures both docs are registered and the snapshot is restored before sync.
+    await getOrCreateRoomDoc(roomNanoid, room);
 
     // Mark this room as active — used by the idle-cleanup sweeper
     const activeState = roomStates.get(roomNanoid);
@@ -263,39 +309,34 @@ export function handleYjsConnection(
       user_id: user.dbUserId,
     };
 
-    // Determine which document this connection uses
-    let connectDoc: Y.Doc;
+    // Determine which document this connection syncs against. Both are already
+    // registered in y-websocket's docs map by initRoomDoc().
+    const useDelayed = user.isSpectator
+      && room.spectator_delay > 0
+      && roomStates.get(roomNanoid)?.spectatorDelay != null;
 
-    if (user.isSpectator && room.spectator_delay > 0) {
-      // Spectators with delay get the delayed document
-      const state = roomStates.get(roomNanoid);
-      connectDoc = state?.spectatorDelay?.getDelayedDoc() ?? yDoc;
-    } else {
-      // Collaborators/owners get the live document
-      connectDoc = yDoc;
-    }
-
-    // Register the doc in y-websocket's docs map
-    yDocsMap.set(roomNanoid, connectDoc);
+    const docName = useDelayed
+      ? delayedDocName(roomNanoid)
+      : liveDocName(roomNanoid);
 
     // Store user info on the request for setupWSConnection to use
     (req as unknown as Record<string, unknown>)._kodepadUser = awarenessUserInfo;
 
-    // Override awareness broadcast to include user info
-    const originalSetup = setupWSConnection;
     const conn = ws as unknown as Parameters<typeof setupWSConnection>[0];
 
-    // setupWSConnection handles everything: relay, awareness, ping/pong
-    originalSetup(conn, req, { gc: true });
+    // docName is required: without it setupWSConnection derives the name from
+    // req.url ('ws/room/<nanoid>') and would bind clients to a second, empty doc.
+    setupWSConnection(conn, req, { docName, gc: true });
 
     // Note: setupWSConnection reads awareness from the connection and broadcasts it.
     // Our awareness state gets set client-side. The server relays it to other clients.
 
     logger.debug('WS connection established', {
       room: roomNanoid,
+      doc: docName,
       user: user.username,
       isSpectator: user.isSpectator,
-      hasDelay: !!user.isSpectator && room.spectator_delay > 0,
+      hasDelay: useDelayed,
     });
   }).catch((err) => {
     logger.error('WS connection handler error', { error: (err as Error).message });
@@ -334,8 +375,10 @@ export async function cleanupRoom(roomNanoid: string): Promise<void> {
     logger.error('Final snapshot error', { error: (err as Error).message });
   }
 
+  state.spectatorDelay?.destroy();
   state.yDoc.destroy();
-  yDocs.delete(roomNanoid);
+  yDocs.delete(liveDocName(roomNanoid));
+  yDocs.delete(delayedDocName(roomNanoid));
   roomStates.delete(roomNanoid);
   deleteRoomState(roomNanoid);
 
@@ -354,12 +397,15 @@ export function startIdleCleanup(): ReturnType<typeof setInterval> {
   const interval = setInterval(() => {
     const now = Date.now();
     for (const [nanoid, state] of roomStates.entries()) {
-      // connectedClients is tracked by y-websocket in docs' WSSharedDoc.conns (Map<WebSocket, Set<number>>)
-      const doc = yDocsMap.get(nanoid);
-      const hasClients = doc !== undefined
-        && 'conns' in doc
-        && doc.conns instanceof Map
-        && doc.conns.size > 0;
+      // connectedClients is tracked by y-websocket in docs' WSSharedDoc.conns (Map<WebSocket, Set<number>>).
+      // Count both the live and delayed docs — a room with only spectators is still in use.
+      const hasClients = [liveDocName(nanoid), delayedDocName(nanoid)].some((name) => {
+        const doc = yDocsMap.get(name);
+        return doc !== undefined
+          && 'conns' in doc
+          && doc.conns instanceof Map
+          && doc.conns.size > 0;
+      });
 
       if (!state.lastActive) state.lastActive = now;
       if (!hasClients && now - state.lastActive > ROOM_IDLE_MS) {
