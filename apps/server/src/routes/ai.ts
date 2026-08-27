@@ -321,9 +321,10 @@ router.post(
 
     const userId = ((req as unknown as Record<string, unknown>).user as { sub?: string })?.sub;
     const roomNanoid = req.body?.room_nanoid as string | undefined;
+    let generatedTests = '';
 
     try {
-      await generateTests(
+      generatedTests = await generateTests(
         { code, language: language ?? 'plaintext' },
         res,
         userId,
@@ -340,7 +341,7 @@ router.post(
         const dbUserId = await resolveDbUserId(userId);
         const roomId = await resolveRoomIdFromNanoid(roomNanoid);
         if (dbUserId && roomId) {
-          await logAiUsage(roomId, dbUserId, 'test', language ?? 'plaintext', 1, null, { char_count: code.length });
+          await logAiUsage(roomId, dbUserId, 'test', language ?? 'plaintext', 1, null, { char_count: code.length, code: generatedTests });
         }
       }
     }
@@ -417,7 +418,7 @@ router.post(
       if (room_nanoid) {
         const roomId = await resolveRoomIdFromNanoid(room_nanoid);
         if (roomId) {
-          await logAiUsage(roomId, user.id, 'implement', language ?? 'plaintext', estimateTokens(fullText), true, { char_count: code.length });
+          await logAiUsage(roomId, user.id, 'implement', language ?? 'plaintext', estimateTokens(fullText), true, { char_count: code.length, code: fullText });
         }
       }
     } catch (err) {

@@ -375,7 +375,7 @@ export interface SelectionRange {
  * Can be a string (transaction name), an object (transaction originator),
  * or null. Opaque to Kodepad; we only serialize it for recording replay.
  */
-export type YjsUpdateOrigin = string | Record<string, unknown> | null | unknown;
+export type YjsUpdateOrigin = string | Record<string, unknown> | null;
 
 // ─── Spectator Delay ─────────────────────────────────────────
 

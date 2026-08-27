@@ -198,19 +198,20 @@ export async function suggestFix(
 /**
  * Generate unit tests using a Gemini Flash.
  * Streams test code tokens to the SSE response.
+ * Returns the full generated text for usage logging.
  */
 export async function generateTests(
   request: AIRequest,
   res: import('express').Response,
   userId?: string,
-): Promise<void> {
+): Promise<string> {
   const { code, language } = request;
 
   if (!code || code.trim().length === 0) {
     res.write(`data: ${JSON.stringify({ token: 'No code selected to generate tests for.', done: false })}\n\n`);
     res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
     res.end();
-    return;
+    return '';
   }
 
   const userPrompt = `Generate unit tests for the following ${language} code:\n\n\`\`\`${language}\n${code}\n\`\`\``;
@@ -223,7 +224,7 @@ export async function generateTests(
   }
 
   try {
-    await streamToResponse(fullPrompt, res, activeRequests.get(userId ?? '')?.signal);
+    return await streamToResponse(fullPrompt, res, activeRequests.get(userId ?? '')?.signal);
   } finally {
     if (userId) activeRequests.delete(userId);
   }

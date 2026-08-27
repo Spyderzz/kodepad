@@ -19,7 +19,9 @@ import type { AiFeature, AiSessionReport } from '@kodepad/shared';
  * @param language - Code language
  * @param tokens - Estimated tokens used
  * @param accepted - Optional acceptance state (null = unknown)
- * @param context - Optional { char_count?, error_message?, code_hash? }
+ * @param context - Optional { char_count?, error_message?, code? }. `code` holds
+ *   the generated output and is what feeds `ai_code_blocks` in the session report,
+ *   so the `implement` and `test` features must supply it.
  */
 export async function logAiUsage(
   roomId: string,
@@ -149,7 +151,8 @@ function buildReport(
     languages[l.language] = (languages[l.language] ?? 0) + 1;
   }
 
-  // AI code blocks (derived from context_info code_hash + timestamp)
+  // AI code blocks — `context_info.code` carries the generated output,
+  // populated by the implement/test routes.
   const aiCodeBlocks = logs
     .filter((l) => l.feature === 'implement' || l.feature === 'test')
     .map((l, i) => ({
