@@ -6,12 +6,19 @@
  * GET    /api/v1/github/repos/:owner/:repo/file   — Get file content (lazy)
  */
 import { Router } from 'express';
-import { requireAuth, optionalAuth } from '../middleware/auth.js';
+import { requireAuth } from '../middleware/auth.js';
+import { rateLimit } from '../middleware/rateLimit.js';
 import { supabase } from '../services/supabase.js';
 import { logger } from '../lib/logger.js';
 import * as githubService from '../services/github.js';
 
 const router = Router();
+
+// Every route here spends the server's own GitHub API quota, so each is both
+// authenticated and throttled per user. The proxy reads are cheap but chatty;
+// imports walk an entire tree, so they get a much tighter budget.
+const readLimit = rateLimit({ max_requests: 30 });
+const importLimit = rateLimit({ max_requests: 5 });
 
 // ─── Helpers ───────────────────────────────────────────────────
 
@@ -46,7 +53,7 @@ async function getMemberRole(roomId: string, dbUserId: string): Promise<string |
 // ─── POST /api/v1/github/rooms/:nanoid/import ───────────────
 // Import a public repo into a room (owner/collaborator).
 
-router.post('/rooms/:nanoid/import', requireAuth, async (req, res, next) => {
+router.post('/rooms/:nanoid/import', requireAuth, importLimit, async (req, res, next) => {
   try {
     const reqAny = req as unknown as Record<string, unknown>;
     const clerkId = (reqAny.user as { sub?: string })?.sub;
@@ -97,7 +104,7 @@ router.post('/rooms/:nanoid/import', requireAuth, async (req, res, next) => {
 // ─── GET /api/v1/github/repos/:owner/:repo/tree ─────────────
 // Get file tree for a repo (lazy — metadata only).
 
-router.get('/repos/:owner/:repo/tree', optionalAuth, async (req, res, next) => {
+router.get('/repos/:owner/:repo/tree', requireAuth, readLimit, async (req, res, next) => {
   try {
     const { owner, repo } = req.params;
     const repoUrl = `${owner}/${repo}`;
@@ -118,7 +125,7 @@ router.get('/repos/:owner/:repo/tree', optionalAuth, async (req, res, next) => {
 // ─── GET /api/v1/github/repos/:owner/:repo/file ─────────────
 // Get file content (lazy — only when file tab opens).
 
-router.get('/repos/:owner/:repo/file', optionalAuth, async (req, res, next) => {
+router.get('/repos/:owner/:repo/file', requireAuth, readLimit, async (req, res, next) => {
   try {
     const { owner, repo } = req.params;
     const path = req.query.path as string;

@@ -23,15 +23,49 @@ function getClient(): Octokit {
 }
 
 // ─── Blocked files ─────────────────────────────────────────
+//
+// Every pattern anchors to a path-segment boundary — `(^|\/)` — rather than to
+// the start of the whole path. A pattern anchored with a bare `^` only ever
+// matches a file at the repo root, so `/^\.env/` let `apps/server/.env` and
+// `config/.env.local` through: exactly where real projects keep their secrets.
+// The suffix patterns (`\.pem$` and friends) match anywhere by design.
 
 const BLOCKED_PATTERNS = [
-  /^\.env/, /^\.env\..+/, /\.pem$/, /\.key$/,
-  /^id_rsa/, /\.p12$/, /^secrets\./,
-  /node_modules\//, /\.git\//, /dist\//, /\.next\//,
+  // Environment / secret material
+  /(^|\/)\.env(\..+)?$/i,
+  /(^|\/)\.envrc$/i,
+  /(^|\/)secrets?\./i,
+  /(^|\/)credentials(\.[^/]+)?$/i,
+  /(^|\/)\.npmrc$/i,
+  /(^|\/)\.netrc$/i,
+  /(^|\/)\.pypirc$/i,
+  /(^|\/)\.htpasswd$/i,
+
+  // Private keys
+  /(^|\/)id_(rsa|dsa|ecdsa|ed25519)(\.pub)?$/i,
+  /\.pem$/i, /\.key$/i, /\.p12$/i, /\.pfx$/i, /\.keystore$/i, /\.jks$/i,
+
+  // Build output and vendored dependencies — noise, not secrets.
+  /(^|\/)node_modules\//, /(^|\/)\.git\//,
+  /(^|\/)dist\//, /(^|\/)build\//, /(^|\/)\.next\//,
 ];
 
+/**
+ * Normalize a repo-relative path before matching it against the blocklist.
+ * Backslashes, duplicate slashes, and `.` segments would otherwise let a caller
+ * name the same file with a spelling no pattern matches.
+ */
+function normalizePath(p: string): string {
+  return p
+    .replace(/\\/g, '/')
+    .split('/')
+    .filter((seg) => seg !== '' && seg !== '.')
+    .join('/');
+}
+
 function isBlocked(path: string): boolean {
-  return BLOCKED_PATTERNS.some((p) => p.test(path));
+  const normalized = normalizePath(path);
+  return BLOCKED_PATTERNS.some((p) => p.test(normalized));
 }
 
 // ─── Cache keys ─────────────────────────────────────────────
@@ -40,7 +74,64 @@ function treeCacheKey(owner: string, repo: string, ref: string): string {
   return `cache:github:tree:${owner}:${repo}:${ref}`;
 }
 
+function visibilityCacheKey(owner: string, repo: string): string {
+  return `cache:github:visibility:${owner}:${repo}`;
+}
+
 const TREE_TTL = 300; // 5 minutes
+const VISIBILITY_TTL = 300; // 5 minutes — bounds exposure if a repo flips private
+
+const NOT_FOUND_ERROR = 'Repository not found. Check the URL and ensure it is public.';
+const RATE_LIMIT_ERROR = 'GitHub API rate limit exceeded. Try again later.';
+const PRIVATE_REPO_ERROR = 'Only public repositories can be imported.';
+
+// ─── Public-repo enforcement ────────────────────────────────
+
+/**
+ * Confirm a repo is public before any of its content is fetched.
+ *
+ * Octokit authenticates with the *server's* `GITHUB_TOKEN`. Without this gate,
+ * a caller could name any private repo that token can read and have the server
+ * proxy its contents back — the token's scope silently becomes the caller's.
+ *
+ * Returns `null` when the repo is public, or an error object to propagate.
+ */
+async function assertPublicRepo(owner: string, repo: string): Promise<{ error: string } | null> {
+  const cacheKey = visibilityCacheKey(owner, repo);
+
+  try {
+    const cached = await redis.get(cacheKey);
+    if (cached === 'public') return null;
+    if (cached === 'private') return { error: PRIVATE_REPO_ERROR };
+  } catch (err) {
+    // Cache unavailable — fall through to a live check rather than failing open.
+    logger.warn('GitHub visibility cache read failed', { error: (err as Error).message });
+  }
+
+  try {
+    const { data } = await getClient().repos.get({ owner, repo });
+    const isPublic = data.private === false;
+
+    try {
+      await redis.set(cacheKey, isPublic ? 'public' : 'private', 'EX', VISIBILITY_TTL);
+    } catch {
+      /* cache write is best-effort */
+    }
+
+    return isPublic ? null : { error: PRIVATE_REPO_ERROR };
+  } catch (err) {
+    const msg = (err as Error).message;
+    logger.warn('GitHub visibility check failed', { error: msg, repo: `${owner}/${repo}` });
+
+    // A private repo the token cannot see is indistinguishable from a missing
+    // one, and GitHub returns 404 for both — so both land here.
+    if (msg.includes('Not Found')) return { error: NOT_FOUND_ERROR };
+    if (msg.includes('rate limit')) return { error: RATE_LIMIT_ERROR };
+
+    // Any other failure means visibility is unknown. Refuse rather than proceed.
+    return { error: 'Unable to verify repository visibility. Try again later.' };
+  }
+}
 
 // ─── Parse GitHub URL ───────────────────────────────────────
 
@@ -49,13 +140,31 @@ interface RepoInfo {
   repo: string;
 }
 
+// GitHub restricts owner and repo names to this character set. Validating here
+// keeps `..`, path separators, and encoded bytes out of the API path we build.
+const NAME_RE = /^[A-Za-z0-9._-]+$/;
+
+function isValidName(name: string): boolean {
+  // An all-dots name passes NAME_RE but is a traversal segment, never a repo.
+  return NAME_RE.test(name) && !/^\.+$/.test(name);
+}
+
 function parseRepoUrl(url: string): RepoInfo | null {
   // Supports: https://github.com/owner/repo, owner/repo
   const httpsMatch = url.match(/github\.com\/([^/]+)\/([^/\s#?]+)/);
-  if (httpsMatch) return { owner: httpsMatch[1], repo: httpsMatch[2].replace('.git', '') };
+  if (httpsMatch) {
+    // Anchored: a bare `.replace('.git', '')` strips the first match anywhere,
+    // turning a repo named `awesome.gitops` into `awesomeops`.
+    const owner = httpsMatch[1];
+    const repo = httpsMatch[2].replace(/\.git$/, '');
+    return isValidName(owner) && isValidName(repo) ? { owner, repo } : null;
+  }
 
   const shortMatch = url.match(/^([\w.-]+)\/([\w.-]+)$/);
-  if (shortMatch) return { owner: shortMatch[1], repo: shortMatch[2] };
+  if (shortMatch) {
+    const [, owner, repo] = shortMatch;
+    return isValidName(owner) && isValidName(repo) ? { owner, repo } : null;
+  }
 
   return null;
 }
@@ -72,6 +181,10 @@ export async function getRepoTree(
 ): Promise<{ path: string; type: 'tree' | 'blob'; size?: number }[] | { error: string }> {
   const info = parseRepoUrl(repoUrl);
   if (!info) return { error: 'Invalid GitHub URL. Use owner/repo or full GitHub URL.' };
+
+  // Gate before the cache read: no path may return content for an unverified repo.
+  const visibility = await assertPublicRepo(info.owner, info.repo);
+  if (visibility) return visibility;
 
   const ref = branch || 'HEAD';
 
@@ -115,8 +228,8 @@ export async function getRepoTree(
     const msg = (err as Error).message;
     logger.error('GitHub tree fetch error', { error: msg, repo: repoUrl });
 
-    if (msg.includes('Not Found')) return { error: 'Repository not found. Check the URL and ensure it is public.' };
-    if (msg.includes('rate limit')) return { error: 'GitHub API rate limit exceeded. Try again later.' };
+    if (msg.includes('Not Found')) return { error: NOT_FOUND_ERROR };
+    if (msg.includes('rate limit')) return { error: RATE_LIMIT_ERROR };
 
     return { error: `Failed to fetch repository: ${msg}` };
   }
@@ -134,6 +247,9 @@ export async function getFileContent(
   if (!info) return { error: 'Invalid GitHub URL' };
 
   if (isBlocked(path)) return { error: 'File is blocked from import' };
+
+  const visibility = await assertPublicRepo(info.owner, info.repo);
+  if (visibility) return visibility;
 
   try {
     const client = getClient();
@@ -222,4 +338,4 @@ function detectLanguage(path: string): string {
   return langMap[ext] ?? 'plaintext';
 }
 
-export { parseRepoUrl, BLOCKED_PATTERNS };
+export { parseRepoUrl, BLOCKED_PATTERNS, isBlocked };
