@@ -9,12 +9,13 @@ import { getSessionToken } from '../../services/api';
 interface AIPanelProps {
   code: string;
   language: string;
+  roomNanoid?: string;
   onInsertCode?: (code: string) => void;
 }
 
 type AIFeature = 'explain' | 'fix' | 'test' | null;
 
-export function AIPanel({ code, language, onInsertCode }: AIPanelProps) {
+export function AIPanel({ code, language, roomNanoid, onInsertCode }: AIPanelProps) {
   const { isSignedIn } = useAuth();
   const [activeFeature, setActiveFeature] = useState<AIFeature>(null);
   const [response, setResponse] = useState('');
@@ -43,7 +44,7 @@ export function AIPanel({ code, language, onInsertCode }: AIPanelProps) {
           'Content-Type': 'application/json',
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
-        body: JSON.stringify({ code, language, ...extraBody }),
+        body: JSON.stringify({ code, language, room_nanoid: roomNanoid, ...extraBody }),
         signal: abortRef.current.signal,
       });
 
@@ -83,10 +84,11 @@ export function AIPanel({ code, language, onInsertCode }: AIPanelProps) {
       setStreaming(false);
       abortRef.current = null;
     }
-  }, [code, language]);
+  }, [code, language, roomNanoid]);
 
   function handleInsert() {
     if (response && onInsertCode) onInsertCode(response);
+    // No acceptance tracking for now — server logs usage on stream completion.
   }
 
   function handleCancel() {

@@ -44,12 +44,12 @@ progress:
 - 2.6 ✅ Room Discovery (Redis trending, discover endpoint, filters, HomePage tabs)
 
 ### Phase 3 — Community & Recording (all 6 plans planned)
-- 3.1 ✅ Session Recording & Replay (Yjs event sourcing → Spaces segments, timeline scrubbing)
-- 3.2 📋 Showcase Mode (published recordings as tutorials with annotations)
-- 3.3 📋 College Community (weekly leaderboards, events CRUD, registration)
-- 3.4 📋 Public Profiles & Portfolios (CP accounts, portfolio pins, stats)
-- 3.5 📋 AI Transparency Reports (PDF export, AI-09 implement from comment)
-- 3.6 📋 Challenge Rooms (interview mode with per-candidate Y.Docs, timer, question bank)
+- 3.1 ✅ Session Recording & Replay — Yjs event sourcing → Redis buffer → gzip Spaces segments, timeline scrub/replay, Spaces proxy
+- 3.2 ✅ Showcase Mode — published recordings as tutorials, step annotations, /showcase/:slug viewer, migration 009
+- 3.3 ✅ College Community (leaderboards, events CRUD, registration — wired into ProfileSettingsPage)
+- 3.4 ✅ Public Profiles & Portfolios — `/@:slug` public profile, CP accounts (CF/LC/CC sync), portfolio pins, migration 007 (execution_logs)
+- 3.5 ✅ AI Transparency Reports — ai_usage_logs, PDF export, AI-09 implement endpoint (Pro-gated), migration 008
+- 3.6 ✅ Challenge Rooms — interview mode, per-candidate Y.Docs, timer, question bank, candidate/interviewer views, migration 010
 
 ## Infrastructure
 - **Redis:** redis-14013.crce292.ap-south-1-2.ec2.cloud.redislabs.com:14013
@@ -57,19 +57,14 @@ progress:
 - **All env vars:** Documented in .env.example
 
 ## Next Up
-Phase 3 implementation — start with Plan 3.1 (Session Recording & Replay)
+Phase 3 complete — all 6 plans implemented. Ready for Phase 4 (Premium Features).
 
-### Recommended Execution Order
-1. **3.1** Session Recording & Replay — foundation: Yjs hook, Redis buffer, Spaces upload
-2. **3.3** College Community — independent, extends Phase 2 college work
-3. **3.4** Public Profiles — independent, high user-facing value
-4. **3.2** Showcase Mode — depends on 3.1 (needs recordings to publish)
-5. **3.5** AI Transparency Reports — extends Phase 2 AI work
-6. **3.6** Challenge Rooms — largest plan, best tackled last
+### Recommended Execution Order (Phase 4)
+1. **4.1** WebContainers Integration — in-browser JS/TS execution
+2. **4.2** Pro Tier — Private Repo Import & Advanced AI
+3. **4.3** Stripe Billing — Pro subscription via Stripe
 
-### Infrastructure Needed Before Implementation
-- [ ] Create DigitalOcean Space (`kodepad-recordings`)
-- [ ] Generate DO Spaces access keys
-- [ ] Add Spaces config to `.env` (see `apps/server/src/lib/config.ts`)
-- [ ] Run all Phase 3 Supabase migrations
-- [ ] Create npm packages: `@aws-sdk/client-s3`, `pdf-lib`
+### Infrastructure Needed Before Phase 4
+- [ ] Create Stripe account and configure webhooks
+- [ ] Test WebContainers in Chrome/Edge (sharedArrayBuffer headers)
+- [ ] Design Pro tier feature matrix
