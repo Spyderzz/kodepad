@@ -4,6 +4,7 @@
  * Sends .edu email OTP codes for college verification.
  * Uses the Resend API (free tier: 3k emails/month).
  */
+import { randomInt } from 'node:crypto';
 import { Resend } from 'resend';
 import { config } from '../lib/config.js';
 import { logger } from '../lib/logger.js';
@@ -14,10 +15,20 @@ const FROM_EMAIL = process.env.RESEND_FROM_EMAIL ?? 'noreply@kodepad.dev';
 const OTP_TTL_MINUTES = 10;
 
 /**
- * Generate a random 6-digit OTP code.
+ * Generate a 6-digit OTP code.
+ *
+ * This code is the only thing standing between a caller and a college-verified
+ * account, so it has to come from a CSPRNG. `Math.random()` is xorshift128+:
+ * its internal state is recoverable from a short run of outputs, so an attacker
+ * who can harvest codes for addresses they control can predict the codes issued
+ * to anyone else. `randomInt` draws from the OS entropy pool and re-samples
+ * values that fall outside the range, which also avoids the modulo bias a plain
+ * `randomBytes(n) % 900000` would introduce.
  */
 export function generateOtp(): string {
-  return Math.floor(100000 + Math.random() * 900000).toString();
+  // Upper bound is exclusive: 100000–999999, always six digits, no leading zero
+  // to be lost by a client that treats the code as a number.
+  return String(randomInt(100000, 1000000));
 }
 
 /**

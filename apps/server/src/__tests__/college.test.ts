@@ -184,6 +184,40 @@ describe('College Verification', () => {
     expect(result.message).toContain('attempt');
   });
 
+  // The comparison is constant-time, which means hashing both sides before
+  // comparing. A submitted code of the wrong length must still be a plain
+  // rejection — `timingSafeEqual` throws on mismatched buffer lengths, and an
+  // exception here would surface as a 500 instead of a failed attempt.
+  const wrongCodes: [string, string][] = [
+    ['a near miss', '123457'],
+    ['a shared prefix', '123400'],
+    ['a shorter code', '12345'],
+    ['a longer code', '1234567'],
+    ['an empty code', ''],
+    ['a non-numeric code', 'abcdef'],
+  ];
+
+  it.each(wrongCodes)('rejects %s (%s) without throwing', async (_label, submitted) => {
+    const { confirmVerification } = await import('../services/college.js');
+    const { supabase } = await import('../services/supabase.js');
+
+    (vi.mocked(supabase.from)).mockImplementation((table: string) => {
+      if (table !== 'verification_codes') return buildChain({ data: null, error: null }) as never;
+      return buildChain({
+        data: {
+          id: 'vc1', email: 'student@test.edu', code: '123456',
+          college_id: 'c1', attempts: 0,
+          expires_at: new Date(Date.now() + 600000).toISOString(),
+          verified_at: null,
+        },
+        error: null,
+      }) as never;
+    });
+
+    const result = await confirmVerification('student@test.edu', submitted, 'u1');
+    expect(result.success).toBe(false);
+  });
+
   it('returns verification status for verified user', async () => {
     const { getVerificationStatus } = await import('../services/college.js');
     const { supabase } = await import('../services/supabase.js');

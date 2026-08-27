@@ -4,6 +4,7 @@
  * Student-initiated .edu email OTP flow.
  * Send OTP → verify code → mark user as college-verified.
  */
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { supabase } from './supabase.js';
 import { redis } from './redis.js';
 import { logger } from '../lib/logger.js';
@@ -15,6 +16,22 @@ const MAX_OTP_ATTEMPTS = 5;
 // Per-user OTP request limit (5 per hour) — prevents using one account to
 // spray OTP emails at arbitrary addresses.
 const MAX_OTP_PER_USER_PER_HOUR = 5;
+
+/**
+ * Compare a submitted code against the stored one without leaking it through
+ * response time.
+ *
+ * String `!==` short-circuits at the first differing byte, so how long the
+ * comparison takes correlates with how many leading digits were right. Hashing
+ * both sides first gives `timingSafeEqual` two fixed-width buffers — it throws
+ * on a length mismatch, and the length of the submitted code is itself
+ * something we would rather not confirm.
+ */
+function codesMatch(stored: string, submitted: string): boolean {
+  const a = createHash('sha256').update(stored, 'utf8').digest();
+  const b = createHash('sha256').update(submitted, 'utf8').digest();
+  return timingSafeEqual(a, b);
+}
 
 /**
  * Extract the domain from an email address.
@@ -210,7 +227,7 @@ export async function confirmVerification(
   }
 
   // Compare codes
-  if (otp.code !== code) {
+  if (!codesMatch(otp.code, code)) {
     // Increment attempts
     await supabase
       .from('verification_codes')
