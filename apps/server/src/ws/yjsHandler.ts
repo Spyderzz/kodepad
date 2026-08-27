@@ -10,6 +10,10 @@ import type { IncomingMessage } from 'node:http';
 import type { WebSocket } from 'ws';
 import * as Y from 'yjs';
 import { setupWSConnection, docs as yDocs } from 'y-websocket/bin/utils';
+import type { WSSharedDoc } from 'y-websocket/bin/utils';
+import type { AwarenessUser, YjsUpdateOrigin } from '@kodepad/shared';
+
+const yDocsMap = yDocs as Map<string, WSSharedDoc | Y.Doc>;
 import { supabase } from '../services/supabase.js';
 import { verifyToken } from '../services/clerk.js';
 import { logger } from '../lib/logger.js';
@@ -37,6 +41,7 @@ const roomStates = new Map<string, {
   spectatorDelay: SpectatorDelay | null;
   snapshotInterval: ReturnType<typeof setInterval> | null;
   flushInterval: ReturnType<typeof setInterval> | null;
+  lastActive: number;
 }>();
 
 const COLOR_PALETTE = [
@@ -197,7 +202,7 @@ async function getOrCreateRoomDoc(roomNanoid: string, roomInfo: RoomInfo): Promi
   }, 60_000);
 
   // Subscribe to updates to feed the spectator delay buffer AND recording
-  yDoc.on('update', (update: Uint8Array, origin: any) => {
+  yDoc.on('update', (update: Uint8Array, origin: YjsUpdateOrigin) => {
     if (spectatorDelay) {
       spectatorDelay.addUpdate(update);
     }
@@ -207,7 +212,7 @@ async function getOrCreateRoomDoc(roomNanoid: string, roomInfo: RoomInfo): Promi
     });
   });
 
-  state = { info: roomInfo, yDoc, spectatorDelay, snapshotInterval, flushInterval: null };
+  state = { info: roomInfo, yDoc, spectatorDelay, snapshotInterval, flushInterval: null, lastActive: Date.now() };
   roomStates.set(roomNanoid, state);
   setRoomState(roomNanoid, { info: roomInfo, yDoc });
 
@@ -215,7 +220,7 @@ async function getOrCreateRoomDoc(roomNanoid: string, roomInfo: RoomInfo): Promi
   await initRecording(roomInfo.id, roomNanoid);
   state.flushInterval = setInterval(() => {
     flushRecordingBuffer(roomInfo.id);
-  }, 5000); // flush every 5 seconds
+  }, 5000); // flush every 5 seconds (matches recording service default)
 
   logger.info('Created new Yjs room doc', { room: roomNanoid });
   return yDoc;
@@ -242,8 +247,14 @@ export function handleYjsConnection(
     const { room, user } = result;
     const yDoc = await getOrCreateRoomDoc(roomNanoid, room);
 
+    // Mark this room as active — used by the idle-cleanup sweeper
+    const activeState = roomStates.get(roomNanoid);
+    if (activeState) {
+      activeState.lastActive = Date.now();
+    }
+
     // Attach user info for awareness
-    const awarenessUserInfo = {
+    const awarenessUserInfo: AwarenessUser = {
       name: user.username,
       color: user.color,
       avatar_url: user.avatarUrl,
@@ -265,7 +276,7 @@ export function handleYjsConnection(
     }
 
     // Register the doc in y-websocket's docs map
-    yDocs.set(roomNanoid, connectDoc);
+    yDocsMap.set(roomNanoid, connectDoc);
 
     // Store user info on the request for setupWSConnection to use
     (req as unknown as Record<string, unknown>)._kodepadUser = awarenessUserInfo;
@@ -329,6 +340,34 @@ export async function cleanupRoom(roomNanoid: string): Promise<void> {
   deleteRoomState(roomNanoid);
 
   logger.info('Cleaned up room state', { room: roomNanoid });
+}
+
+// ─── Idle room cleanup ─────────────────────────────────────────
+// Guard against abandoned rooms holding interval timers + memory.
+// If no WebSocket connection references a room's doc for ROOM_IDLE_MS,
+// tear down its in-memory state (recording buffer is already flushed,
+// and a fresh doc is restored from the last Supabase snapshot on re-entry).
+
+const ROOM_IDLE_MS = 60 * 60 * 1000; // 1 hour without any connection
+
+export function startIdleCleanup(): ReturnType<typeof setInterval> {
+  const interval = setInterval(() => {
+    const now = Date.now();
+    for (const [nanoid, state] of roomStates.entries()) {
+      // connectedClients is tracked by y-websocket in docs' WSSharedDoc.conns (Map<WebSocket, Set<number>>)
+      const doc = yDocsMap.get(nanoid);
+      const hasClients = doc !== undefined
+        && 'conns' in doc
+        && doc.conns instanceof Map
+        && doc.conns.size > 0;
+
+      if (!state.lastActive) state.lastActive = now;
+      if (!hasClients && now - state.lastActive > ROOM_IDLE_MS) {
+        cleanupRoom(nanoid).catch(() => {});
+      }
+    }
+  }, 60 * 60 * 1000).unref();
+  return interval;
 }
 
 // Export for testing / external cleanup

@@ -1,7 +1,7 @@
 import { useState, useCallback, useEffect } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { useAuth } from '@clerk/clerk-react';
-import type { SpectatorState, SupportedLanguage, ExecutionResult, ContributionDiff } from '@kodepad/shared';
+import type { SpectatorState, SupportedLanguage, ExecutionResult } from '@kodepad/shared';
 import { useYjs } from '../hooks/useYjs';
 import { useAwareness, type RemoteUser } from '../hooks/useAwareness';
 import { useMultiFile } from '../hooks/useMultiFile';
@@ -17,6 +17,7 @@ import { ChatPanel } from '../components/chat/ChatPanel';
 import { ContributionPanel } from '../components/room/ContributionPanel';
 import { AIPanel } from '../components/ai/AIPanel';
 import { GitHubImport } from '../components/room/GitHubImport';
+import { CreateShowcaseModal } from '../components/showcase/CreateShowcaseModal';
 import { executeCode } from '../services/execute';
 
 type SidebarTab = 'chat' | 'ai' | 'contributions' | 'settings';
@@ -110,6 +111,7 @@ export default function RoomPage() {
   const sidebarBadgeTab = 'contributions' as SidebarTab;
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('chat');
   const [fileTreeCollapsed, setFileTreeCollapsed] = useState(false);
+  const [showCreateShowcase, setShowCreateShowcase] = useState(false);
   const [spectatorState] = useState<SpectatorState>({
     delay_seconds: 7, is_live: false, remaining_ms: 7000, total_delay_ms: 7000,
   });
@@ -320,7 +322,7 @@ export default function RoomPage() {
           </div>
 
           {sidebarTab === 'chat' && <ChatPanel nanoid={nanoid} />}
-          {sidebarTab === 'ai' && <AIPanel code={code} language={language} onInsertCode={handleAiInsertCode} />}
+          {sidebarTab === 'ai' && <AIPanel code={code} language={language} roomNanoid={nanoid} onInsertCode={handleAiInsertCode} />}
           {sidebarTab === 'contributions' && (
             <ContributionPanel
               requests={requests}
@@ -339,6 +341,12 @@ export default function RoomPage() {
           {sidebarTab === 'settings' && (
             <div className="flex-1 overflow-y-auto space-y-3 p-3">
               <GitHubImport nanoid={nanoid} />
+              <button
+                onClick={() => setShowCreateShowcase(true)}
+                className="w-full rounded-xl bg-surface-800/80 px-3 py-2 text-xs font-medium text-surface-300 hover:bg-surface-700/80 hover:text-white transition-colors"
+              >
+                📼 Publish recording as Showcase
+              </button>
               <p className="text-[10px] text-surface-600 text-center">
                 Room settings coming soon
               </p>
@@ -352,6 +360,10 @@ export default function RoomPage() {
         <RecordingTimeline roomNanoid={nanoid} onTimeChange={() => {}} />
       )}
       <ExecutionPanel result={execResult} error={execError} isRunning={isRunning} onRetry={handleRun} />
+
+      {showCreateShowcase && nanoid && (
+        <CreateShowcaseModal roomNanoid={nanoid} onClose={() => setShowCreateShowcase(false)} />
+      )}
     </div>
   );
 }

@@ -49,13 +49,22 @@ export async function apiFetch<T>(path: string, options: RequestOptions = {}): P
     headers,
   });
 
-  const body = await response.json();
+  // Handle empty / non-JSON responses (e.g. 204, proxy stream errors)
+  const text = await response.text();
+  let body: { success?: boolean; data?: unknown; error?: { code?: string; message?: string } } = {};
+  if (text) {
+    try {
+      body = JSON.parse(text);
+    } catch {
+      body = {};
+    }
+  }
 
   if (!response.ok) {
     throw new ApiError(
       response.status,
       body.error?.code ?? 'UNKNOWN_ERROR',
-      body.error?.message ?? 'An unexpected error occurred',
+      body.error?.message ?? `Request failed with status ${response.status}`,
     );
   }
 

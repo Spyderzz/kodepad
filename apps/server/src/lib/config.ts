@@ -85,3 +85,39 @@ export const config: ServerConfig = {
     cdn_url: optional('SPACES_CDN_URL', ''),
   },
 };
+
+/**
+ * Validate critical config at startup.
+ * Throws on missing required values that would fail at runtime,
+ * and warns on missing optional values for features that are enabled.
+ * Returns a list of warnings (non-fatal) for the caller to log.
+ */
+export function validateConfig(): string[] {
+  const warnings: string[] = [];
+
+  // Required — enforced by `required()`, so these throw automatically.
+
+  // Warn on missing optional-but-expected prod credentials.
+  if (config.node_env === 'production') {
+    if (!config.github.token) {
+      warnings.push('GITHUB_TOKEN is not set — GitHub import will be rate-limited heavily.');
+    }
+    if (!config.resend.api_key) {
+      warnings.push('RESEND_API_KEY is not set — college verification emails will fail.');
+    }
+    if (!config.gemini.api_key) {
+      warnings.push('GEMINI_API_KEY is not set — AI features will be unavailable.');
+    }
+    if (!config.spaces.access_key || !config.spaces.secret_key) {
+      warnings.push('SPACES_ACCESS_KEY/SPACES_SECRET_KEY are not set — session recording uploads will fail.');
+    }
+    if (!config.judge0.url || config.judge0.url === 'http://localhost:2358') {
+      warnings.push('JUDGE0_URL looks like the default localhost — verify it points to the deployed Judge0 instance.');
+    }
+    if (!config.judge0.auth_token) {
+      warnings.push('JUDGE0_AUTH_TOKEN is not set — Judge0 instances secured with auth will reject submissions.');
+    }
+  }
+
+  return warnings;
+}

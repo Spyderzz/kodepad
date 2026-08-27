@@ -68,7 +68,10 @@ export function RecordingTimeline({ roomNanoid, onTimeChange }: RecordingTimelin
     setPlaybackProgress(time / duration);
 
     // Replay for this time window (±30s)
-    replayRange(Math.max(0, time - 30000), time + 30000).catch(console.error);
+    replayRange(Math.max(0, time - 30000), time + 30000).catch((err) => {
+      // eslint-disable-next-line no-console
+      console.error(err);
+    });
   };
 
   if (loading) {

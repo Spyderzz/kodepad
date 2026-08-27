@@ -18,7 +18,7 @@ interface LeaderboardEntry {
 
 interface CollegeLeaderboardProps {
   collegeId: string;
-  currentUserId?: string;
+  _currentUserId?: string;
 }
 
 function getWeekString(offset: number = 0): string {
@@ -41,7 +41,7 @@ function getActivityLabel(type: string): string {
   }
 }
 
-export function CollegeLeaderboard({ collegeId, currentUserId }: CollegeLeaderboardProps) {
+export function CollegeLeaderboard({ collegeId, _currentUserId }: CollegeLeaderboardProps) {
   const [entries, setEntries] = useState<LeaderboardEntry[]>([]);
   const [userRank, setUserRank] = useState<LeaderboardEntry | null>(null);
   const [loading, setLoading] = useState(true);
@@ -63,6 +63,7 @@ export function CollegeLeaderboard({ collegeId, currentUserId }: CollegeLeaderbo
       if (myRank) setUserRank(myRank);
     } catch (err) {
       setError('Failed to load leaderboard');
+      // eslint-disable-next-line no-console
       console.error('Leaderboard fetch error:', err);
     } finally {
       setLoading(false);

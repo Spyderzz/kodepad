@@ -3,10 +3,14 @@ import { SignedIn, SignedOut, UserButton, useAuth } from '@clerk/clerk-react';
 import HomePage from './pages/HomePage.tsx';
 import CreateRoomPage from './pages/CreateRoomPage.tsx';
 import RoomPage from './pages/RoomPage.tsx';
-import ProfilePage from './pages/ProfilePage.tsx';
+import ProfileSettingsPage from './pages/ProfileSettingsPage.tsx';
+import PublicProfilePage from './pages/PublicProfilePage.tsx';
 import SignInPage from './pages/SignInPage.tsx';
 import SignUpPage from './pages/SignUpPage.tsx';
 import InvitePage from './pages/InvitePage.tsx';
+import ShowcasePage from './pages/ShowcasePage.tsx';
+import ChallengeInterviewerView from './pages/ChallengeInterviewerView.tsx';
+import ChallengeCandidateView from './pages/ChallengeCandidateView.tsx';
 import NotFoundPage from './pages/NotFoundPage.tsx';
 
 function NavBar() {
@@ -50,10 +54,10 @@ function NavBar() {
         <SignedIn>
           <div className="flex items-center gap-3">
             <Link
-              to="/profile"
+              to="/settings/profile"
               className="text-xs text-surface-400 hover:text-white transition-colors"
             >
-              Profile
+              Settings
             </Link>
             <UserButton
               appearance={{
@@ -108,7 +112,11 @@ export default function App() {
           <Route path="/create" element={<CreateRoomPage />} />
           <Route path="/room/:nanoid" element={<RoomPage />} />
           <Route path="/join/:code" element={<InvitePage />} />
-          <Route path="/profile" element={<ProfilePage />} />
+          <Route path="/showcase/:slug" element={<ShowcasePage />} />
+          <Route path="/room/:nanoid/challenge/interviewer" element={<ChallengeInterviewerView />} />
+          <Route path="/room/:nanoid/challenge/candidate" element={<ChallengeCandidateView />} />
+          <Route path="/@:slug" element={<PublicProfilePage />} />
+          <Route path="/settings/profile" element={<ProfileSettingsPage />} />
           <Route path="/sign-in" element={<SignInPage />} />
           <Route path="/sign-up" element={<SignUpPage />} />
           <Route path="*" element={<NotFoundPage />} />

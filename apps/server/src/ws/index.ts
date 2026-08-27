@@ -7,6 +7,7 @@ import type { WebSocket } from 'ws';
 import { logger } from '../lib/logger.js';
 import { handleYjsConnection } from './yjsHandler.js';
 import { handleShadowConnection } from './shadowHandler.js';
+import { handleChallengeConnection } from './challengeHandler.js';
 import { handleChatEvent, registerChatClient, unregisterChatClient } from './chatHandler.js';
 import { verifyToken } from '../services/clerk.js';
 import { supabase } from '../services/supabase.js';
@@ -75,6 +76,19 @@ export async function handleWsConnection(ws: WebSocket, req: IncomingMessage): P
 
     logger.debug('Yjs WS connection', { room: roomNanoid, hasToken: !!token, anonymous });
     handleYjsConnection(ws, req, roomNanoid, token, anonymous);
+    return;
+  }
+
+  // Route: /ws/challenge/:nanoid — Challenge mode Yjs
+  const challengeMatch = url.match(/^\/ws\/challenge\/([a-zA-Z0-9_-]+)/);
+  if (challengeMatch) {
+    const roomNanoid = challengeMatch[1];
+    const params = new URLSearchParams(url.includes('?') ? url.split('?')[1] : '');
+    const token = params.get('token') ?? undefined;
+    const candidateId = params.get('candidate') ?? undefined; // interviewer passes candidateId to view
+
+    logger.debug('Challenge WS connection', { room: roomNanoid, hasToken: !!token, candidateId });
+    handleChallengeConnection(ws, req, roomNanoid, token, candidateId);
     return;
   }
 

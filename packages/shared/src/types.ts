@@ -267,6 +267,11 @@ export type WSMessageType =
   | 'contribution:approved'
   | 'contribution:rejected'
   | 'contribution:merged'
+  | 'challenge:started'
+  | 'challenge:timer_tick'
+  | 'challenge:candidate_joined'
+  | 'challenge:submission'
+  | 'challenge:completed'
   | 'error';
 
 export interface WSMessage<T = unknown> {
@@ -334,12 +339,22 @@ export interface ClerkWebhookEvent {
 
 // ─── Yjs / Collaboration ────────────────────────────────────
 
-export interface AwarenessState {
-  user_id: string;
-  username: string;
-  display_name: string;
+/**
+ * Per-user awareness payload broadcast over the Yjs awareness protocol.
+ * This is the shape set by both the server (yjsHandler) and clients.
+ */
+export interface AwarenessUser {
+  name: string;
   color: string;
-  cursor: CursorState | null;
+  avatar_url: string;
+  is_owner: boolean;
+  is_spectator: boolean;
+  user_id: string | null;
+}
+
+export interface AwarenessState {
+  user: AwarenessUser | null;
+  cursor?: CursorState | null;
 }
 
 export interface CursorState {
@@ -354,6 +369,13 @@ export interface SelectionRange {
   end_line: number;
   end_column: number;
 }
+
+/**
+ * Yjs update origin — tracked by the CRDT for undo/redo scoping.
+ * Can be a string (transaction name), an object (transaction originator),
+ * or null. Opaque to Kodepad; we only serialize it for recording replay.
+ */
+export type YjsUpdateOrigin = string | Record<string, unknown> | null;
 
 // ─── Spectator Delay ─────────────────────────────────────────
 
@@ -658,4 +680,276 @@ export interface ServerConfig {
     secret_key: string;
     cdn_url: string;
   };
+}
+
+// ─── Profile & Portfolio (Phase 3.4) ──────────────────────────────
+
+export type CpPlatform = 'codeforces' | 'leetcode' | 'codechef';
+
+export type PortfolioItemType = 'room' | 'repo' | 'external';
+
+export interface CpAccount {
+  id: string;
+  user_id: string;
+  platform: CpPlatform;
+  handle: string;
+  rating: number | null;
+  max_rating: number | null;
+  solved_count: number | null;
+  last_synced_at: string | null;
+  verified: boolean;
+}
+
+export interface PortfolioItem {
+  id: string;
+  user_id: string;
+  type: PortfolioItemType;
+  title: string;
+  description: string;
+  url: string;
+  thumbnail_url: string | null;
+  position: number;
+  created_at: string;
+}
+
+export interface PublicProfile {
+  user: Pick<User, 'id' | 'username' | 'display_name' | 'avatar_url' | 'created_at'>;
+  bio: string;
+  skills: string[];
+  github_url: string;
+  twitter_url: string;
+  website_url: string;
+  cp_accounts: CpAccount[];
+  portfolio: PortfolioItem[];
+  stats: {
+    rooms_created: number;
+    contributions_approved: number;
+    executions_run: number;
+    languages_used: string[];
+    college: Pick<College, 'id' | 'name'> | null;
+    member_since: string;
+  };
+}
+
+export interface ProfileUpdateRequest {
+  bio?: string;
+  skills?: string[];
+  github_url?: string;
+  twitter_url?: string;
+  website_url?: string;
+  profile_slug?: string;
+}
+
+export interface LinkCpAccountRequest {
+  platform: CpPlatform;
+  handle: string;
+}
+
+export interface PortfolioItemCreateRequest {
+  type: PortfolioItemType;
+  title: string;
+  description?: string;
+  url: string;
+  thumbnail_url?: string;
+}
+
+export interface PortfolioItemUpdateRequest extends Partial<PortfolioItemCreateRequest> {
+  id: string;
+}
+
+export interface ReorderPortfolioRequest {
+  item_ids: string[];
+}
+
+export interface ExecutionLog {
+  id: string;
+  user_id: string;
+  room_id: string | null;
+  language: string;
+  code: string;
+  stdout: string | null;
+  stderr: string | null;
+  exit_code: number | null;
+  cpu_time_ms: number | null;
+  memory_kb: number | null;
+  status: string;
+  created_at: string;
+}
+
+// ─── AI Usage & Transparency Reports (Phase 3.5) ─────────────────────
+
+export type AiFeature = 'ghost_text' | 'explain' | 'fix' | 'test' | 'implement';
+
+export interface AiUsageLog {
+  id: string;
+  room_id: string;
+  user_id: string;
+  feature: AiFeature;
+  language: string;
+  tokens_used: number;
+  accepted: boolean | null;
+  context_info: Record<string, unknown> | null;
+  created_at: string;
+}
+
+export interface AiSessionReport {
+  room_id: string;
+  room_title: string;
+  from_ts: string;
+  to_ts: string;
+  total_tokens: number;
+  total_calls: number;
+  accepted_percent: number;
+  features: Array<{
+    name: AiFeature;
+    count: number;
+    tokens: number;
+    accepted_percent: number;
+  }>;
+  languages: Record<string, number>;
+  ai_code_blocks: Array<{
+    start_line: number;
+    end_line: number;
+    language: string;
+    code: string;
+    generated_at: string;
+  }>;
+}
+
+export interface AiReportPdfRequest {
+  format: 'json' | 'pdf';
+}
+
+// ─── Showcase Mode (Phase 3.2) ────────────────────────────────────
+
+export interface Showcase {
+  id: string;
+  room_id: string;
+  slug: string;
+  title: string;
+  description: string;
+  created_by: string;
+  is_published: boolean;
+  published_at: string | null;
+  created_at: string;
+}
+
+export interface ShowcaseAnnotation {
+  id: string;
+  showcase_id: string;
+  segment_index: number;
+  timestamp_offset_ms: number;
+  label: string;
+  markdown: string;
+  created_at: string;
+}
+
+export interface ShowcaseWithAnnotations extends Showcase {
+  annotations: ShowcaseAnnotation[];
+  room_title?: string;
+  room_nanoid?: string;
+}
+
+export interface CreateShowcaseRequest {
+  title: string;
+  description?: string;
+}
+
+export interface UpdateShowcaseRequest {
+  title?: string;
+  description?: string;
+  is_published?: boolean;
+}
+
+export interface CreateAnnotationRequest {
+  segment_index: number;
+  timestamp_offset_ms: number;
+  label: string;
+  markdown?: string;
+}
+
+// ─── Challenge Rooms (Phase 3.6) ──────────────────────────────────
+
+export type ChallengeStatus = 'pending' | 'active' | 'completed';
+
+export interface TestCase {
+  input: string;
+  expected_output: string;
+  hidden: boolean;
+}
+
+export interface ChallengeQuestion {
+  id: string;
+  room_id: string;
+  question_index: number;
+  title: string;
+  description: string;
+  starter_code: string;
+  test_cases: TestCase[];
+  time_limit_seconds: number | null;
+  created_at: string;
+}
+
+export interface ChallengeSession {
+  id: string;
+  room_id: string;
+  user_id: string;
+  current_question_index: number;
+  is_active: boolean;
+  joined_at: string;
+  completed_at: string | null;
+}
+
+export interface ChallengeSubmission {
+  id: string;
+  session_id: string;
+  question_id: string;
+  code: string;
+  passed_tests: number;
+  total_tests: number;
+  execution_time_ms: number | null;
+  submitted_at: string;
+}
+
+export interface ChallengeQuestionCreateRequest {
+  question_index: number;
+  title: string;
+  description: string;
+  starter_code?: string;
+  test_cases?: TestCase[];
+  time_limit_seconds?: number | null;
+}
+
+export interface ChallengeQuestionUpdateRequest extends Partial<Omit<ChallengeQuestionCreateRequest, 'question_index'>> {
+  id: string;
+}
+
+export interface ChallengeSubmitRequest {
+  question_id: string;
+  code: string;
+}
+
+export interface ChallengeResult {
+  user_id: string;
+  username: string | null;
+  display_name: string | null;
+  questions_solved: number;
+  total_passed_tests: number;
+  total_tests: number;
+  total_execution_ms: number;
+  submissions: ChallengeSubmission[];
+}
+
+// Challenge WS message types
+export type ChallengeWSMessageType =
+  | 'challenge:started'
+  | 'challenge:timer_tick'
+  | 'challenge:candidate_joined'
+  | 'challenge:submission'
+  | 'challenge:completed';
+
+export interface ChallengeWSMessage {
+  type: ChallengeWSMessageType;
+  payload: Record<string, unknown>;
+  timestamp: string;
 }

@@ -11,6 +11,7 @@ import { IndexeddbPersistence } from 'y-indexeddb';
 import { useAuth, useUser } from '@clerk/clerk-react';
 import { getUserColor } from '../lib/colors';
 import { getSessionToken } from '../services/api';
+import type { AwarenessUser } from '@kodepad/shared';
 
 interface UseYjsOptions {
   nanoid: string;
@@ -84,13 +85,15 @@ export function useYjs({ nanoid }: UseYjsOptions): UseYjsReturn {
       const userName = user?.fullName ?? user?.username ?? 'Anonymous';
       const userColor = getUserColor(user?.id ?? nanoid);
 
-      awareness.setLocalStateField('user', {
+      const awarenessUser: AwarenessUser = {
         name: userName,
         color: userColor,
         avatar_url: user?.imageUrl ?? '',
+        is_owner: false,
         is_spectator: false,
         user_id: user?.id ?? null,
-      });
+      };
+      awareness.setLocalStateField('user', awarenessUser);
 
       // Set up y-indexeddb persistence for browser caching
       const indexeddb = new IndexeddbPersistence(`kodepad-${nanoid}`, doc);
