@@ -196,7 +196,7 @@ export async function suggestFix(
 }
 
 /**
- * Generate unit tests for selected code via Gemini Flash.
+ * Generate unit tests using a Gemini Flash.
  * Streams test code tokens to the SSE response.
  */
 export async function generateTests(
@@ -224,6 +224,61 @@ export async function generateTests(
 
   try {
     await streamToResponse(fullPrompt, res, activeRequests.get(userId ?? '')?.signal);
+  } finally {
+    if (userId) activeRequests.delete(userId);
+  }
+}
+
+/**
+ * Generate implementation code from a comment (AI-09, Pro tier).
+ * Streams code tokens to the SSE response.
+ * Returns the full generated text for usage logging.
+ */
+const IMPLEMENT_SYSTEM = `You are a code implementation assistant. Given a comment describing what to implement and the surrounding code context, generate the implementation code.
+
+Rules:
+- Return ONLY the implementation code — no explanations, no surrounding commentary
+- Match the language and style of the provided code
+- Implement exactly what the comment describes
+- Use the surrounding code's conventions (naming, formatting)
+- If the comment is ambiguous, make a reasonable interpretation and note it in a code comment`;
+
+export interface ImplementRequest {
+  comment: string;
+  code: string;
+  language: string;
+}
+
+/**
+ * Generate implementation code from a comment via Gemini Flash.
+ * Streams responses to the SSE response.
+ */
+export async function generateFromComment(
+  request: ImplementRequest,
+  res: import('express').Response,
+  userId?: string,
+): Promise<string> {
+  const { comment, code, language } = request;
+
+  if (!comment || !code) {
+    res.write(`data: ${JSON.stringify({ token: 'Missing comment or code.', done: false })}\n\n`);
+    res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
+    res.end();
+    return '';
+  }
+
+  const userPrompt = `Comment: ${comment}\n\nSurrounding ${language} code:\n\n\`\`\`${language}\n${code}\n\`\`\`\n\nImplement the code described by the comment.`;
+  const fullPrompt = buildPrompt(IMPLEMENT_SYSTEM, userPrompt);
+
+  if (userId) {
+    const existing = activeRequests.get(userId);
+    if (existing) existing.abort();
+    activeRequests.set(userId, new AbortController());
+  }
+
+  try {
+    const text = await streamToResponse(fullPrompt, res, activeRequests.get(userId ?? '')?.signal);
+    return text;
   } finally {
     if (userId) activeRequests.delete(userId);
   }

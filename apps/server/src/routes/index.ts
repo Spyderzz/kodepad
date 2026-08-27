@@ -14,6 +14,7 @@ import spacesRoutes from './spaces.js';
 import profilesRoutes from './profiles.js';
 import reportsRoutes from './reports.js';
 import showcasesRoutes from './showcases.js';
+import challengeRoutes from './challenge.js';
 import { checkDbConnection } from '../services/supabase.js';
 import { checkRedisConnection } from '../services/redis.js';
 
@@ -35,6 +36,7 @@ router.use('/ai', aiRoutes);
 router.use('/users', profilesRoutes);
 router.use('/profile', profilesRoutes);
 router.use('/rooms', reportsRoutes);
+router.use('/rooms', challengeRoutes);
 router.use('/', showcasesRoutes);
 // Webhooks are mounted separately in index.ts with raw body parser
 
