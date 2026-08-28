@@ -8,10 +8,12 @@
  *
  * All methods support SSE streaming via express Response.
  */
+import { createHash } from 'node:crypto';
 import { GoogleGenAI } from '@google/genai';
 import { config } from '../lib/config.js';
 import { logger } from '../lib/logger.js';
 import { estimateTokens } from './aiUsage.js';
+import { redis } from './redis.js';
 
 // ─── Lazy Gemini Client ─────────────────────────────────────────
 
@@ -83,15 +85,94 @@ export interface AIStreamResult {
 /** An empty result, for the paths that answer without calling Gemini at all. */
 const NO_USAGE: AIStreamResult = { text: '', tokens: 0 };
 
+// ─── Response cache ───────────────────────────────────
+
+/**
+ * The prompts worth caching.
+ *
+ * `explain`, `fix` and `test` are read-only questions about a snippet: the same
+ * code asked the same question has the same answer, so a room working through one
+ * exercise paid Gemini once per participant for identical text. `implement` is
+ * deliberately absent — it writes into the caller's buffer, where serving a
+ * day-old answer to a prompt that merely looks the same is a wrong answer.
+ */
+export type AiCacheKind = 'explain' | 'fix' | 'test';
+
+/** 24 hours — long enough to cover a class working through the same material. */
+const AI_CACHE_TTL = 86_400;
+
+/**
+ * Replay a cached answer in slices rather than as one enormous frame, so the
+ * client appends it exactly the way it appends a live stream.
+ */
+const REPLAY_CHUNK = 256;
+
+/**
+ * Key a cached answer by the exact prompt that produced it.
+ *
+ * The hash covers the system prompt as well as the caller's code, so editing a
+ * system prompt invalidates every answer written under the old rules instead of
+ * serving them for another day. `kind` is redundant with the hash — the system
+ * prompts already differ — but it keeps the keyspace legible to `SCAN`.
+ */
+function aiCacheKey(kind: AiCacheKind, prompt: string): string {
+  return `cache:ai:${kind}:${createHash('sha256').update(prompt, 'utf8').digest('hex')}`;
+}
+
+/** A cached answer, or `null` when there is none — or when Redis is unreachable. */
+async function readCachedAnswer(key: string): Promise<string | null> {
+  try {
+    return await redis.get(key);
+  } catch (err) {
+    // A cache that is down costs money, not correctness: fall through to Gemini.
+    logger.warn('AI cache read failed', { error: (err as Error).message });
+    return null;
+  }
+}
+
+/** Store an answer for later. A cache failure must never fail the request. */
+async function writeCachedAnswer(key: string, text: string): Promise<void> {
+  try {
+    await redis.set(key, text, 'EX', AI_CACHE_TTL);
+  } catch (err) {
+    logger.warn('AI cache write failed', { error: (err as Error).message });
+  }
+}
+
+/** Emit a cached answer as the same SSE frame sequence a live stream produces. */
+function replayCachedAnswer(text: string, res: import('express').Response): void {
+  for (let i = 0; i < text.length; i += REPLAY_CHUNK) {
+    const token = text.slice(i, i + REPLAY_CHUNK);
+    res.write(`data: ${JSON.stringify({ token, done: false })}\n\n`);
+  }
+  res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
+  res.end();
+}
+
 /**
  * Stream a Gemini response to an SSE response.
  * Returns the full text and the token usage, for caching and usage logging.
+ *
+ * Given a `cacheKind`, a prompt already answered within the last day is replayed
+ * from Redis without Gemini being called at all, and reported as zero tokens:
+ * the exchange cost nothing upstream, so the usage log must not claim it did.
  */
 async function streamToResponse(
   prompt: string,
   res: import('express').Response,
   abortSignal?: AbortSignal,
+  cacheKind?: AiCacheKind,
 ): Promise<AIStreamResult> {
+  const cacheKey = cacheKind ? aiCacheKey(cacheKind, prompt) : null;
+
+  if (cacheKey) {
+    const cached = await readCachedAnswer(cacheKey);
+    if (cached) {
+      replayCachedAnswer(cached, res);
+      return { text: cached, tokens: 0 };
+    }
+  }
+
   try {
     const client = getClient();
     const result = await client.models.generateContentStream({
@@ -121,6 +202,10 @@ async function streamToResponse(
 
     res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
     res.end();
+
+    // Only a stream that ran to completion is cacheable. Storing a truncated
+    // answer would serve it as the real one for the next 24 hours.
+    if (cacheKey && fullText) await writeCachedAnswer(cacheKey, fullText);
 
     return {
       text: fullText,
@@ -179,7 +264,12 @@ export async function explainCode(
   }
 
   try {
-    return await streamToResponse(fullPrompt, res, activeRequests.get(userId ?? '')?.signal);
+    return await streamToResponse(
+      fullPrompt,
+      res,
+      activeRequests.get(userId ?? '')?.signal,
+      'explain',
+    );
   } finally {
     if (userId) activeRequests.delete(userId);
   }
@@ -216,7 +306,12 @@ export async function suggestFix(
   }
 
   try {
-    return await streamToResponse(fullPrompt, res, activeRequests.get(userId ?? '')?.signal);
+    return await streamToResponse(
+      fullPrompt,
+      res,
+      activeRequests.get(userId ?? '')?.signal,
+      'fix',
+    );
   } finally {
     if (userId) activeRequests.delete(userId);
   }
@@ -251,7 +346,12 @@ export async function generateTests(
   }
 
   try {
-    return await streamToResponse(fullPrompt, res, activeRequests.get(userId ?? '')?.signal);
+    return await streamToResponse(
+      fullPrompt,
+      res,
+      activeRequests.get(userId ?? '')?.signal,
+      'test',
+    );
   } finally {
     if (userId) activeRequests.delete(userId);
   }
