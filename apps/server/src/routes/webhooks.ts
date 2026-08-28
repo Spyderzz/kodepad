@@ -7,6 +7,23 @@ import { supabase } from '../services/supabase.js';
 const router = Router();
 
 /**
+ * Raised when a webhook was understood but could not be persisted.
+ *
+ * Svix only retries deliveries that fail with a non-2xx status, so answering
+ * 200 after a failed write strands the event forever: the Clerk user exists but
+ * the `users` row never appears, and every later request for that account fails
+ * to resolve. Throwing here reaches the route's catch, which answers 500 and
+ * lets Svix redeliver. All three handlers are idempotent (upsert / update by
+ * `clerk_id`), so a redelivery is safe.
+ */
+class WebhookPersistenceError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'WebhookPersistenceError';
+  }
+}
+
+/**
  * POST /api/v1/webhooks/clerk
  * Handle Clerk webhook events.
  *
@@ -88,9 +105,10 @@ router.post('/clerk', async (req, res) => {
             error: upsertError.message,
             clerkId,
           });
-        } else {
-          logger.info('User upserted from Clerk webhook', { clerkId });
+          throw new WebhookPersistenceError(`user.created upsert failed: ${upsertError.message}`);
         }
+
+        logger.info('User upserted from Clerk webhook', { clerkId });
         break;
       }
 
@@ -119,9 +137,10 @@ router.post('/clerk', async (req, res) => {
             error: updateError.message,
             clerkId: updClerkId,
           });
-        } else {
-          logger.info('User updated from Clerk webhook', { clerkId: updClerkId });
+          throw new WebhookPersistenceError(`user.updated failed: ${updateError.message}`);
         }
+
+        logger.info('User updated from Clerk webhook', { clerkId: updClerkId });
         break;
       }
 
@@ -137,9 +156,10 @@ router.post('/clerk', async (req, res) => {
             error: deleteError.message,
             clerkId: delClerkId,
           });
-        } else {
-          logger.info('User soft-deleted from Clerk webhook', { clerkId: delClerkId });
+          throw new WebhookPersistenceError(`user.deleted failed: ${deleteError.message}`);
         }
+
+        logger.info('User soft-deleted from Clerk webhook', { clerkId: delClerkId });
         break;
       }
 
@@ -149,10 +169,19 @@ router.post('/clerk', async (req, res) => {
 
     res.json({ success: true });
   } catch (err) {
-    logger.error('Clerk webhook handler error', { error: (err as Error).message });
+    const retryable = err instanceof WebhookPersistenceError;
+    logger.error('Clerk webhook handler error', {
+      error: (err as Error).message,
+      retryable,
+    });
+    // 500 asks Svix to redeliver. Both branches use it: a transient database
+    // failure and an unexpected crash are equally worth a second attempt.
     res.status(500).json({
       success: false,
-      error: { code: 'WEBHOOK_ERROR', message: 'Internal webhook processing error' },
+      error: {
+        code: retryable ? 'WEBHOOK_PERSISTENCE_FAILED' : 'WEBHOOK_ERROR',
+        message: 'Internal webhook processing error',
+      },
     });
   }
 });

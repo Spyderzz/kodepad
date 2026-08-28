@@ -24,6 +24,106 @@ function shadowKey(roomNanoid: string, requestId: string): string {
 }
 
 /**
+ * How long a shadow doc edit waits before it is written to Redis.
+ *
+ * Yjs fires `update` per keystroke, and the handler used to answer each one with
+ * a TTL read, a full `encodeStateAsUpdate` of the document, and a SET carrying
+ * the whole thing base64-encoded. A contributor typing at a normal pace produced
+ * a few hundred of those a minute, each one larger than the last. Collapsing a
+ * burst into one trailing write costs at most this much unsaved work, and the
+ * paths that read the key back — merge, diff, shutdown — flush first, so the
+ * window is not observable to them.
+ */
+const SHADOW_PERSIST_DEBOUNCE_MS = 2_000;
+
+/** Shadow docs with an edit not yet written, keyed by Redis key. */
+const pendingShadowWrites = new Map<
+  string,
+  { timer: NodeJS.Timeout; doc: Y.Doc; roomNanoid: string; requestId: string }
+>();
+
+/** Encode the doc as it stands and write it under the request's remaining TTL. */
+async function persistShadowDoc(roomNanoid: string, requestId: string, doc: Y.Doc): Promise<void> {
+  const remaining = await getRemainingTtl(requestId, roomNanoid);
+  if (remaining <= 0) return;
+
+  const fullState = Y.encodeStateAsUpdate(doc);
+  await redis.set(
+    shadowKey(roomNanoid, requestId),
+    Buffer.from(fullState).toString('base64'),
+    'EX',
+    Math.max(60, remaining),
+  );
+}
+
+/**
+ * Note an edit, and write the document out once the edits stop.
+ *
+ * The timer is reset by each new edit, and the state is encoded when it fires
+ * rather than when the edit arrived, so a burst costs one encode and one write.
+ */
+function scheduleShadowPersist(roomNanoid: string, requestId: string, doc: Y.Doc): void {
+  const key = shadowKey(roomNanoid, requestId);
+  const existing = pendingShadowWrites.get(key);
+  if (existing) clearTimeout(existing.timer);
+
+  const timer = setTimeout(() => {
+    pendingShadowWrites.delete(key);
+    persistShadowDoc(roomNanoid, requestId, doc).catch((err) =>
+      logger.error('Failed to persist shadow doc update', { error: (err as Error).message }),
+    );
+  }, SHADOW_PERSIST_DEBOUNCE_MS);
+
+  pendingShadowWrites.set(key, { timer, doc, roomNanoid, requestId });
+}
+
+/** Drop a pending edit unwritten — for a shadow doc that no longer exists. */
+function cancelShadowPersist(roomNanoid: string, requestId: string): void {
+  const key = shadowKey(roomNanoid, requestId);
+  const pending = pendingShadowWrites.get(key);
+  if (!pending) return;
+  clearTimeout(pending.timer);
+  pendingShadowWrites.delete(key);
+}
+
+/**
+ * Write out a pending edit now.
+ *
+ * Anything that reads the shadow key back has to call this first, or it reads a
+ * document up to `SHADOW_PERSIST_DEBOUNCE_MS` out of date.
+ */
+async function flushShadowDoc(roomNanoid: string, requestId: string): Promise<void> {
+  const key = shadowKey(roomNanoid, requestId);
+  const pending = pendingShadowWrites.get(key);
+  if (!pending) return;
+
+  clearTimeout(pending.timer);
+  pendingShadowWrites.delete(key);
+  await persistShadowDoc(roomNanoid, requestId, pending.doc);
+}
+
+/**
+ * Write out every pending shadow edit. Called on shutdown, where the alternative
+ * is discarding the last couple of seconds of each contributor's work.
+ */
+export async function flushAllShadowDocs(): Promise<void> {
+  const pending = [...pendingShadowWrites.values()];
+  if (pending.length === 0) return;
+
+  const results = await Promise.allSettled(
+    pending.map((entry) => flushShadowDoc(entry.roomNanoid, entry.requestId)),
+  );
+  for (const [i, result] of results.entries()) {
+    if (result.status === 'rejected') {
+      logger.error('Shutdown shadow flush failed', {
+        request_id: pending[i].requestId,
+        error: (result.reason as Error).message,
+      });
+    }
+  }
+}
+
+/**
  * Create a contribution request. Status starts as 'pending'.
  */
 export async function createRequest(
@@ -155,7 +255,9 @@ export async function mergeRequest(
   const roomState = getRoomState(roomNanoid);
   if (!roomState) throw new Error('Room not active');
 
-  // Read shadow state from Redis
+  // Read shadow state from Redis. The contributor's last keystrokes may still be
+  // sitting behind the debounce timer, and they belong in the merge.
+  await flushShadowDoc(roomNanoid, requestId);
   const shadowBase64 = await redis.get(shadowKey(roomNanoid, requestId));
   if (!shadowBase64) {
     // Shadow expired — still mark as merged but note the data loss
@@ -185,7 +287,9 @@ export async function mergeRequest(
     shadowDoc.destroy();
   }
 
-  // Clean up Redis
+  // Clean up Redis. The contributor may still be connected and typing, so drop
+  // any edit still behind the timer rather than let it recreate the key.
+  cancelShadowPersist(roomNanoid, requestId);
   await redis.del(shadowKey(roomNanoid, requestId));
 
   // Update request status
@@ -240,6 +344,9 @@ export async function getDiff(
   const roomState = getRoomState(roomNanoid);
   if (!roomState) return null;
 
+  // The review diff has to show what the contributor has typed, not what the
+  // debounce timer has got around to writing.
+  await flushShadowDoc(roomNanoid, requestId);
   const shadowBase64 = await redis.get(shadowKey(roomNanoid, requestId));
   if (!shadowBase64) return null;
 
@@ -266,28 +373,25 @@ export async function getOrCreateShadowDoc(
   const shadowDoc = new Y.Doc();
   Y.applyUpdate(shadowDoc, shadowUpdate);
 
-  // Subscribe to updates and persist back to Redis
-  shadowDoc.on('update', async (_update: Uint8Array) => {
-    // Encode the full shadow state and persist to Redis
-    // This overwrites the previous state with the latest
-    const fullState = Y.encodeStateAsUpdate(shadowDoc);
-    const remaining = await getRemainingTtl(requestId, roomNanoid);
-    if (remaining > 0) {
-      redis.set(
-        shadowKey(roomNanoid, requestId),
-        Buffer.from(fullState).toString('base64'),
-        'EX',
-        Math.max(60, remaining),
-      ).catch((err) => logger.error('Failed to persist shadow doc update', { error: err.message }));
-    }
+  // Persist back to Redis, debounced — see `scheduleShadowPersist`.
+  shadowDoc.on('update', () => {
+    scheduleShadowPersist(roomNanoid, requestId, shadowDoc);
   });
 
   return shadowDoc;
 }
 
+/**
+ * Seconds left on a shadow key, or 0 if the key is gone.
+ *
+ * The distinction matters to the writer: TTL answers -2 for a key that does not
+ * exist, and treating that as "assume 30 minutes" is how a merged-and-deleted
+ * shadow doc used to come back to life on the next keystroke.
+ */
 async function getRemainingTtl(requestId: string, roomNanoid: string): Promise<number> {
   try {
     const ttl = await redis.ttl(shadowKey(roomNanoid, requestId));
+    if (ttl === -2) return 0; // key does not exist
     return typeof ttl === 'number' && ttl > 0 ? ttl : 1800;
   } catch {
     return 1800;

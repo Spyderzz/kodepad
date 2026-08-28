@@ -22,6 +22,7 @@ vi.mock('../services/redis.js', () => ({
     zincrby: vi.fn().mockResolvedValue('OK'),
     zrevrange: vi.fn().mockResolvedValue([]),
     zscore: vi.fn().mockResolvedValue(null),
+    zmscore: vi.fn().mockResolvedValue([]),
     expire: vi.fn().mockResolvedValue(1),
   },
 }));

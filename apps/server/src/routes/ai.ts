@@ -11,14 +11,17 @@
  *   POST /api/v1/ai/test      — Generate unit tests (SSE)
  *   POST /api/v1/ai/implement — Implement code from comment (Pro, SSE)
  */
+import { randomUUID } from 'node:crypto';
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import { requireAuth } from '../middleware/auth.js';
 import { rateLimit } from '../middleware/rateLimit.js';
 import { config } from '../lib/config.js';
 import { getCompletion, streamCompletion } from '../services/groq.js';
 import { explainCode, suggestFix, generateTests, generateFromComment } from '../services/gemini.js';
+import type { AIStreamResult } from '../services/gemini.js';
 import { supabase } from '../services/supabase.js';
-import { logAiUsage, estimateTokens, markAiUsageAccepted } from '../services/aiUsage.js';
+import { logAiUsage, markAiUsageAccepted } from '../services/aiUsage.js';
+import { logger } from '../lib/logger.js';
 
 const router = Router();
 
@@ -53,6 +56,63 @@ async function resolveDbUserId(clerkId: string): Promise<string | null> {
   return data?.id ?? null;
 }
 
+// --- Ghost text usage logging -----------------------------------------
+
+/**
+ * Mint the id of the `ai_usage_logs` row a ghost text completion will be recorded
+ * under, or undefined when there is nothing to attribute one to.
+ *
+ * The id is minted before the completion runs so it can travel out with the
+ * response: the client needs it to report an acceptance, and for `/stream` the
+ * response is closed before the row is ever written.
+ */
+function ghostTextLogId(clerkId?: string, roomNanoid?: string): string | undefined {
+  return clerkId && roomNanoid ? randomUUID() : undefined;
+}
+
+/**
+ * Write the ghost text row behind the response rather than in front of it.
+ *
+ * Ghost text fires on every pause in typing, so the two id lookups plus the insert
+ * have to stay off its latency path. Nothing waits on this — the acceptance
+ * callback cannot arrive until someone presses Tab, well after the row lands.
+ *
+ * Cache hits are recorded too, at zero tokens: free upstream, but still a
+ * suggestion whose acceptance belongs in the academic integrity report. And
+ * `accepted: false` rather than null, because a ghost text suggestion that is
+ * never accepted has been dismissed, which is a known outcome, not an unknown one.
+ */
+function recordGhostText(
+  logId: string | undefined,
+  clerkId: string | undefined,
+  roomNanoid: string | undefined,
+  language: string,
+  contextBefore: string,
+  result: { completion: string; tokens: number },
+): void {
+  if (!logId || !clerkId || !roomNanoid || !result.completion) return;
+
+  void (async () => {
+    const [dbUserId, roomId] = await Promise.all([
+      resolveDbUserId(clerkId),
+      resolveRoomIdFromNanoid(roomNanoid),
+    ]);
+    if (!dbUserId || !roomId) return;
+    await logAiUsage(
+      roomId,
+      dbUserId,
+      'ghost_text',
+      language,
+      result.tokens,
+      false,
+      { char_count: contextBefore.length, code: result.completion },
+      logId,
+    );
+  })().catch((err: unknown) => {
+    logger.error('Failed to log ghost text usage', { error: (err as Error).message });
+  });
+}
+
 // ─── Groq: Ghost Text ──────────────────────────────────────────
 
 /**
@@ -85,17 +145,16 @@ router.post(
 
     const userId = ((req as unknown as Record<string, unknown>).user as { sub?: string })?.sub;
 
-    try {
-      const result = await getCompletion(
-        {
-          contextBefore,
-          contextAfter,
-          language: language ?? 'javascript',
-        },
-        userId,
-      );
+    const roomNanoid = req.body?.room_nanoid as string | undefined;
+    const lang = language ?? 'javascript';
+    const logId = ghostTextLogId(userId, roomNanoid);
 
-      res.json({ success: true, data: result });
+    try {
+      const result = await getCompletion({ contextBefore, contextAfter, language: lang }, userId);
+
+      recordGhostText(logId, userId, roomNanoid, lang, contextBefore, result);
+
+      res.json({ success: true, data: { ...result, log_id: logId ?? null } });
     } catch (err) {
       res.status(502).json({
         success: false,
@@ -144,15 +203,18 @@ router.post(
 
     const userId = ((req as unknown as Record<string, unknown>).user as { sub?: string })?.sub;
 
-    await streamCompletion(
-      {
-        contextBefore,
-        contextAfter,
-        language: language ?? 'javascript',
-      },
+    const roomNanoid = req.body?.room_nanoid as string | undefined;
+    const lang = language ?? 'javascript';
+    const logId = ghostTextLogId(userId, roomNanoid);
+
+    const result = await streamCompletion(
+      { contextBefore, contextAfter, language: lang },
       res,
       userId,
+      logId,
     );
+
+    recordGhostText(logId, userId, roomNanoid, lang, contextBefore, result);
   },
 );
 
@@ -195,8 +257,11 @@ router.post(
     const userId = ((req as unknown as Record<string, unknown>).user as { sub?: string })?.sub;
     const roomNanoid = req.body?.room_nanoid as string | undefined;
 
+    // Declared out here because the usage log in `finally` needs it.
+    let usage: AIStreamResult = { text: '', tokens: 0 };
+
     try {
-      await explainCode(
+      usage = await explainCode(
         { code, language: language ?? 'plaintext' },
         res,
         userId,
@@ -215,7 +280,7 @@ router.post(
         const dbUserId = await resolveDbUserId(userId);
         const roomId = await resolveRoomIdFromNanoid(roomNanoid);
         if (dbUserId && roomId) {
-          await logAiUsage(roomId, dbUserId, 'explain', language ?? 'plaintext', 1, null, { char_count: code.length });
+          await logAiUsage(roomId, dbUserId, 'explain', language ?? 'plaintext', usage.tokens, null, { char_count: code.length });
         }
       }
     }
@@ -260,8 +325,10 @@ router.post(
     const userId = ((req as unknown as Record<string, unknown>).user as { sub?: string })?.sub;
     const roomNanoid = req.body?.room_nanoid as string | undefined;
 
+    let usage: AIStreamResult = { text: '', tokens: 0 };
+
     try {
-      await suggestFix(
+      usage = await suggestFix(
         { code, language: language ?? 'plaintext', errorMessage },
         res,
         userId,
@@ -278,7 +345,7 @@ router.post(
         const dbUserId = await resolveDbUserId(userId);
         const roomId = await resolveRoomIdFromNanoid(roomNanoid);
         if (dbUserId && roomId) {
-          await logAiUsage(roomId, dbUserId, 'fix', language ?? 'plaintext', 1, null, { char_count: code.length, error_message: errorMessage });
+          await logAiUsage(roomId, dbUserId, 'fix', language ?? 'plaintext', usage.tokens, null, { char_count: code.length, error_message: errorMessage });
         }
       }
     }
@@ -321,10 +388,10 @@ router.post(
 
     const userId = ((req as unknown as Record<string, unknown>).user as { sub?: string })?.sub;
     const roomNanoid = req.body?.room_nanoid as string | undefined;
-    let generatedTests = '';
+    let usage: AIStreamResult = { text: '', tokens: 0 };
 
     try {
-      generatedTests = await generateTests(
+      usage = await generateTests(
         { code, language: language ?? 'plaintext' },
         res,
         userId,
@@ -341,7 +408,7 @@ router.post(
         const dbUserId = await resolveDbUserId(userId);
         const roomId = await resolveRoomIdFromNanoid(roomNanoid);
         if (dbUserId && roomId) {
-          await logAiUsage(roomId, dbUserId, 'test', language ?? 'plaintext', 1, null, { char_count: code.length, code: generatedTests });
+          await logAiUsage(roomId, dbUserId, 'test', language ?? 'plaintext', usage.tokens, null, { char_count: code.length, code: usage.text });
         }
       }
     }
@@ -409,7 +476,7 @@ router.post(
     });
 
     try {
-      const fullText = await generateFromComment(
+      const usage = await generateFromComment(
         { comment, code, language: language ?? 'plaintext' },
         res,
         userId,
@@ -418,7 +485,7 @@ router.post(
       if (room_nanoid) {
         const roomId = await resolveRoomIdFromNanoid(room_nanoid);
         if (roomId) {
-          await logAiUsage(roomId, user.id, 'implement', language ?? 'plaintext', estimateTokens(fullText), true, { char_count: code.length, code: fullText });
+          await logAiUsage(roomId, user.id, 'implement', language ?? 'plaintext', usage.tokens, true, { char_count: code.length, code: usage.text });
         }
       }
     } catch (err) {

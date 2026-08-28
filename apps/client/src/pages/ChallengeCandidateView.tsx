@@ -7,12 +7,22 @@ import { executeCode } from '../services/execute';
 import MonacoEditor from '../components/editor/MonacoEditor';
 import { RunButton } from '../components/execution/RunButton';
 import { ExecutionPanel } from '../components/execution/ExecutionPanel';
+import { SUPPORTED_LANGUAGES } from '@kodepad/shared';
 import type {
   ChallengeQuestion,
   ExecutionResult,
   ChallengeStatus,
   SupportedLanguage,
 } from '@kodepad/shared';
+
+const DEFAULT_LANGUAGE: SupportedLanguage = 'python';
+
+/** `rooms.language` is free-form text, so narrow it before Judge0 or Monaco see it. */
+function toSupportedLanguage(value: string | undefined): SupportedLanguage {
+  return value && (SUPPORTED_LANGUAGES as string[]).includes(value)
+    ? (value as SupportedLanguage)
+    : DEFAULT_LANGUAGE;
+}
 
 interface RoomMeta {
   id: string;
@@ -57,6 +67,11 @@ export default function ChallengeCandidateView() {
 
   // Challenge Yjs — connect to own candidate doc
   const challengeYjs = useChallengeYjs({ roomNanoid: nanoid ?? '' });
+
+  // The room decides the language; running and highlighting must agree with the
+  // Judge0 runtime the server submits to, otherwise a non-Python challenge
+  // fails on syntax errors before any test case is compared.
+  const language = toSupportedLanguage(room?.language);
 
   // ── Load room + questions ─────────────────────────────────────
   useEffect(() => {
@@ -122,14 +137,14 @@ export default function ChallengeCandidateView() {
     setExecError(null);
     setExecResult(null);
     try {
-      const result = await executeCode('python', code, undefined, nanoid);
+      const result = await executeCode(language, code, undefined, nanoid);
       setExecResult(result);
     } catch (err) {
       setExecError((err as Error).message || 'Execution failed');
     } finally {
       setIsRunning(false);
     }
-  }, [code, isRunning, nanoid]);
+  }, [code, isRunning, nanoid, language]);
 
   const handleSubmit = async () => {
     const q = questions[currentQuestion];
@@ -253,9 +268,9 @@ export default function ChallengeCandidateView() {
             <MonacoEditor
               yDoc={challengeYjs.doc}
               provider={challengeYjs.provider}
-              language="python"
-              filename="solution.py"
+              language={language}
               onCodeChange={setCode}
+              roomNanoid={nanoid}
             />
             {!challengeYjs.isConnected && (
               <div className="absolute top-2 right-2 text-[10px] text-surface-500">

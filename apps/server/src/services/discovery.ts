@@ -91,13 +91,15 @@ async function getTrendingRoomIds(limit: number = 20, offset: number = 0): Promi
  */
 async function getTrendingScores(roomIds: string[]): Promise<Map<string, number>> {
   const scores = new Map<string, number>();
+  if (roomIds.length === 0) return scores;
+
   try {
-    for (const id of roomIds) {
-      const score = await redis.zscore(TRENDING_KEY, id);
-      if (score !== null) {
-        scores.set(id, parseFloat(score));
-      }
-    }
+    // One command for the whole feed. This was a `ZSCORE` per room, awaited in
+    // sequence, so a 60-room trending page paid 60 Redis round trips to score it.
+    const raw = await redis.zmscore(TRENDING_KEY, ...roomIds);
+    raw?.forEach((score, i) => {
+      if (score !== null) scores.set(roomIds[i], parseFloat(score));
+    });
   } catch {
     // Ignore
   }

@@ -11,6 +11,7 @@
 import { GoogleGenAI } from '@google/genai';
 import { config } from '../lib/config.js';
 import { logger } from '../lib/logger.js';
+import { estimateTokens } from './aiUsage.js';
 
 // ─── Lazy Gemini Client ─────────────────────────────────────────
 
@@ -66,14 +67,31 @@ function buildPrompt(systemPrompt: string, userPrompt: string): string {
 }
 
 /**
+ * A finished Gemini stream: the text the client received, and what it cost.
+ *
+ * `tokens` prefers Gemini's own `usageMetadata.totalTokenCount` and falls back to
+ * a chars/4 estimate over prompt plus response. Callers write it straight into
+ * `ai_usage_logs`, which recorded a hardcoded `1` for every explain, fix, and
+ * test call — understating a ~1,000-token exchange by three orders of magnitude
+ * and leaving the academic-integrity reports built on that column meaningless.
+ */
+export interface AIStreamResult {
+  text: string;
+  tokens: number;
+}
+
+/** An empty result, for the paths that answer without calling Gemini at all. */
+const NO_USAGE: AIStreamResult = { text: '', tokens: 0 };
+
+/**
  * Stream a Gemini response to an SSE response.
- * Returns the full text so callers can use it for caching etc.
+ * Returns the full text and the token usage, for caching and usage logging.
  */
 async function streamToResponse(
   prompt: string,
   res: import('express').Response,
   abortSignal?: AbortSignal,
-): Promise<string> {
+): Promise<AIStreamResult> {
   try {
     const client = getClient();
     const result = await client.models.generateContentStream({
@@ -86,8 +104,14 @@ async function streamToResponse(
     });
 
     let fullText = '';
+    let reportedTokens = 0;
 
     for await (const chunk of result) {
+      // Usage rides along with the stream; the last chunk to carry it holds the
+      // total for the whole exchange, so the newest value wins.
+      const total = chunk.usageMetadata?.totalTokenCount;
+      if (typeof total === 'number' && total > 0) reportedTokens = total;
+
       const token = chunk.text ?? '';
       if (token) {
         fullText += token;
@@ -98,7 +122,10 @@ async function streamToResponse(
     res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
     res.end();
 
-    return fullText;
+    return {
+      text: fullText,
+      tokens: reportedTokens > 0 ? reportedTokens : estimateTokens(prompt + fullText),
+    };
   } catch (err: unknown) {
     const error = err as Error;
     logger.error('Gemini streaming error', { error: error.message });
@@ -106,7 +133,7 @@ async function streamToResponse(
     // Check if aborted
     if (abortSignal?.aborted) {
       res.end();
-      return '';
+      return NO_USAGE;
     }
 
     res.write(`data: ${JSON.stringify({ error: 'AI service unavailable', done: true })}\n\n`);
@@ -131,14 +158,14 @@ export async function explainCode(
   request: AIRequest,
   res: import('express').Response,
   userId?: string,
-): Promise<void> {
+): Promise<AIStreamResult> {
   const { code, language } = request;
 
   if (!code || code.trim().length === 0) {
     res.write(`data: ${JSON.stringify({ token: 'No code selected to explain.', done: false })}\n\n`);
     res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
     res.end();
-    return;
+    return NO_USAGE;
   }
 
   const userPrompt = `Explain the following ${language} code:\n\n\`\`\`${language}\n${code}\n\`\`\``;
@@ -152,7 +179,7 @@ export async function explainCode(
   }
 
   try {
-    await streamToResponse(fullPrompt, res, activeRequests.get(userId ?? '')?.signal);
+    return await streamToResponse(fullPrompt, res, activeRequests.get(userId ?? '')?.signal);
   } finally {
     if (userId) activeRequests.delete(userId);
   }
@@ -166,14 +193,14 @@ export async function suggestFix(
   request: AIRequest,
   res: import('express').Response,
   userId?: string,
-): Promise<void> {
+): Promise<AIStreamResult> {
   const { code, language, errorMessage } = request;
 
   if (!code || code.trim().length === 0) {
     res.write(`data: ${JSON.stringify({ token: 'No code provided.', done: false })}\n\n`);
     res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
     res.end();
-    return;
+    return NO_USAGE;
   }
 
   const errorSection = errorMessage
@@ -189,7 +216,7 @@ export async function suggestFix(
   }
 
   try {
-    await streamToResponse(fullPrompt, res, activeRequests.get(userId ?? '')?.signal);
+    return await streamToResponse(fullPrompt, res, activeRequests.get(userId ?? '')?.signal);
   } finally {
     if (userId) activeRequests.delete(userId);
   }
@@ -198,20 +225,20 @@ export async function suggestFix(
 /**
  * Generate unit tests using a Gemini Flash.
  * Streams test code tokens to the SSE response.
- * Returns the full generated text for usage logging.
+ * Returns the generated text and its token usage for usage logging.
  */
 export async function generateTests(
   request: AIRequest,
   res: import('express').Response,
   userId?: string,
-): Promise<string> {
+): Promise<AIStreamResult> {
   const { code, language } = request;
 
   if (!code || code.trim().length === 0) {
     res.write(`data: ${JSON.stringify({ token: 'No code selected to generate tests for.', done: false })}\n\n`);
     res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
     res.end();
-    return '';
+    return NO_USAGE;
   }
 
   const userPrompt = `Generate unit tests for the following ${language} code:\n\n\`\`\`${language}\n${code}\n\`\`\``;
@@ -233,7 +260,7 @@ export async function generateTests(
 /**
  * Generate implementation code from a comment (AI-09, Pro tier).
  * Streams code tokens to the SSE response.
- * Returns the full generated text for usage logging.
+ * Returns the generated text and its token usage for usage logging.
  */
 const IMPLEMENT_SYSTEM = `You are a code implementation assistant. Given a comment describing what to implement and the surrounding code context, generate the implementation code.
 
@@ -258,14 +285,14 @@ export async function generateFromComment(
   request: ImplementRequest,
   res: import('express').Response,
   userId?: string,
-): Promise<string> {
+): Promise<AIStreamResult> {
   const { comment, code, language } = request;
 
   if (!comment || !code) {
     res.write(`data: ${JSON.stringify({ token: 'Missing comment or code.', done: false })}\n\n`);
     res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
     res.end();
-    return '';
+    return NO_USAGE;
   }
 
   const userPrompt = `Comment: ${comment}\n\nSurrounding ${language} code:\n\n\`\`\`${language}\n${code}\n\`\`\`\n\nImplement the code described by the comment.`;
@@ -278,8 +305,7 @@ export async function generateFromComment(
   }
 
   try {
-    const text = await streamToResponse(fullPrompt, res, activeRequests.get(userId ?? '')?.signal);
-    return text;
+    return await streamToResponse(fullPrompt, res, activeRequests.get(userId ?? '')?.signal);
   } finally {
     if (userId) activeRequests.delete(userId);
   }

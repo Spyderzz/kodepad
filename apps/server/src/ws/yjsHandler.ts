@@ -169,6 +169,18 @@ async function validateRoomAccess(
  */
 const roomInitPromises = new Map<string, Promise<Y.Doc>>();
 
+/**
+ * How often buffered recording updates are turned into a Spaces segment.
+ *
+ * Every tick with any traffic is one S3 PUT plus one `recording_segments` row,
+ * so the interval sets the floor on storage cost for an active room: at 5s that
+ * was 720 objects an hour per room, almost all of them a few kilobytes. Updates
+ * wait in Redis in the meantime, and both room teardown and process shutdown
+ * flush before dropping the doc, so a longer interval costs replay granularity
+ * (a scrub resolves to the nearest segment) rather than recorded data.
+ */
+const RECORDING_FLUSH_MS = 45_000;
+
 async function getOrCreateRoomDoc(roomNanoid: string, roomInfo: RoomInfo): Promise<Y.Doc> {
   const existing = roomStates.get(roomNanoid);
   if (existing) return existing.yDoc;
@@ -181,6 +193,29 @@ async function getOrCreateRoomDoc(roomNanoid: string, roomInfo: RoomInfo): Promi
   });
   roomInitPromises.set(roomNanoid, init);
   return init;
+}
+
+/**
+ * Write a room's current doc state to Supabase.
+ *
+ * The doc itself lives in this process; Supabase holds only the last snapshot.
+ * Anything edited since that snapshot exists nowhere else, which is why both the
+ * periodic tick and every teardown path go through here.
+ */
+async function persistSnapshot(roomId: string, yDoc: Y.Doc): Promise<void> {
+  const update = Y.encodeStateAsUpdate(yDoc);
+  // `onConflict` names the unique constraint added in migration 013. Without it
+  // PostgREST has no conflict target and every write inserts another full copy
+  // of the document, which is what made this table grow a row a minute per room.
+  const { error } = await supabase.from('room_snapshots').upsert(
+    {
+      room_id: roomId,
+      ydoc_state: Buffer.from(update),
+      created_at: new Date().toISOString(),
+    },
+    { onConflict: 'room_id' },
+  );
+  if (error) throw new Error(error.message);
 }
 
 async function initRoomDoc(roomNanoid: string, roomInfo: RoomInfo): Promise<Y.Doc> {
@@ -198,6 +233,8 @@ async function initRoomDoc(roomNanoid: string, roomInfo: RoomInfo): Promise<Y.Do
 
   // Restore from the latest Supabase snapshot before any client syncs.
   try {
+    // One row per room since migration 013. The ordering is kept so this still
+    // resolves to the newest snapshot against a database that predates it.
     const { data: snapshot, error } = await supabase
       .from('room_snapshots')
       .select('ydoc_state')
@@ -221,22 +258,13 @@ async function initRoomDoc(roomNanoid: string, roomInfo: RoomInfo): Promise<Y.Do
   }
 
   // Periodic snapshot to Supabase (every 60s)
-  const snapshotInterval = setInterval(async () => {
-    try {
-      const update = Y.encodeStateAsUpdate(yDoc);
-      // Upsert snapshot
-      const { error } = await supabase.from('room_snapshots').upsert({
+  const snapshotInterval = setInterval(() => {
+    persistSnapshot(roomInfo.id, yDoc).catch((err) => {
+      logger.warn('Failed to persist Yjs snapshot', {
+        error: (err as Error).message,
         room_id: roomInfo.id,
-        ydoc_state: Buffer.from(update),
-        created_at: new Date().toISOString(),
       });
-
-      if (error) {
-        logger.warn('Failed to persist Yjs snapshot', { error: error.message, room_id: roomInfo.id });
-      }
-    } catch (err) {
-      logger.error('Snapshot persistence error', { error: (err as Error).message });
-    }
+    });
   }, 60_000);
 
   // Subscribe to updates to feed the spectator delay buffer AND recording
@@ -264,8 +292,15 @@ async function initRoomDoc(roomNanoid: string, roomInfo: RoomInfo): Promise<Y.Do
   // Initialize recording (starts Redis buffer, sets up flush interval)
   await initRecording(roomInfo.id, roomNanoid);
   state.flushInterval = setInterval(() => {
-    flushRecordingBuffer(roomInfo.id);
-  }, 5000); // flush every 5 seconds (matches recording service default)
+    // A rejected flush leaves the batch staged in Redis for the next tick, but
+    // an uncaught rejection here would take the process down with it.
+    flushRecordingBuffer(roomInfo.id).catch((err) => {
+      logger.warn('Failed to flush recording buffer', {
+        error: (err as Error).message,
+        room_id: roomInfo.id,
+      });
+    });
+  }, RECORDING_FLUSH_MS);
 
   logger.info('Created new Yjs room doc', { room: roomNanoid });
   return yDoc;
@@ -361,18 +396,15 @@ export async function cleanupRoom(roomNanoid: string): Promise<void> {
   // Finalize recording (flushes buffer and cleans up)
   await finalizeRecording(state.info.id);
 
-  // Persist final snapshot
+  // Persist final snapshot. Awaited: the doc is destroyed a few lines down, and
+  // an idle sweep that returns before the write lands drops the last edits.
   try {
-    const update = Y.encodeStateAsUpdate(state.yDoc);
-    supabase.from('room_snapshots').upsert({
-      room_id: state.info.id,
-      ydoc_state: Buffer.from(update),
-      created_at: new Date().toISOString(),
-    }).then(({ error }) => {
-      if (error) logger.warn('Failed to persist final snapshot', { error: error.message });
-    });
+    await persistSnapshot(state.info.id, state.yDoc);
   } catch (err) {
-    logger.error('Final snapshot error', { error: (err as Error).message });
+    logger.warn('Failed to persist final snapshot', {
+      error: (err as Error).message,
+      room: roomNanoid,
+    });
   }
 
   state.spectatorDelay?.destroy();
@@ -383,6 +415,52 @@ export async function cleanupRoom(roomNanoid: string): Promise<void> {
   deleteRoomState(roomNanoid);
 
   logger.info('Cleaned up room state', { room: roomNanoid });
+}
+
+// ─── Shutdown flush ────────────────────────────────────────────
+
+/**
+ * Persist every live room, for use on the way out of the process.
+ *
+ * A deploy sends SIGTERM whenever it likes, which is on average thirty seconds
+ * into a sixty-second snapshot cycle — so without this, every restart silently
+ * discarded up to a minute of everyone's edits, and the room came back showing
+ * older code than the people in it had just written.
+ *
+ * Rooms are independent, so they are written concurrently: a shutdown has a
+ * deadline, and doing this serially would spend it on latency. Intervals are
+ * cleared first so a tick cannot fire mid-flush, and `allSettled` keeps one
+ * unreachable room from abandoning the rest.
+ */
+export async function flushAllRooms(): Promise<void> {
+  const rooms = [...roomStates.values()];
+  if (rooms.length === 0) return;
+
+  for (const state of rooms) {
+    if (state.snapshotInterval) clearInterval(state.snapshotInterval);
+    if (state.flushInterval) clearInterval(state.flushInterval);
+    state.snapshotInterval = null;
+    state.flushInterval = null;
+  }
+
+  const results = await Promise.allSettled(rooms.map(async (state) => {
+    // Recorded updates sit in a Redis list until a flush turns them into a
+    // segment, so they are written before the snapshot.
+    await flushRecordingBuffer(state.info.id);
+    await persistSnapshot(state.info.id, state.yDoc);
+  }));
+
+  const failures = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+  for (const failure of failures) {
+    logger.error('Failed to flush room during shutdown', {
+      error: failure.reason instanceof Error ? failure.reason.message : String(failure.reason),
+    });
+  }
+
+  logger.info('Flushed live rooms before shutdown', {
+    rooms: rooms.length,
+    failed: failures.length,
+  });
 }
 
 // ─── Idle room cleanup ─────────────────────────────────────────

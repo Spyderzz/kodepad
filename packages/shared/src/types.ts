@@ -250,6 +250,12 @@ export interface GhostTextRequest {
 export interface GhostTextResponse {
   completion: string;
   cached: boolean;
+  /**
+   * Id of the `ai_usage_logs` row this completion was recorded under, for the
+   * client to report an acceptance against. Null when the request carried no
+   * `room_nanoid`, so there is no room to attribute the usage to.
+   */
+  log_id?: string | null;
 }
 
 // ─── WebSocket Messages ─────────────────────────────────────

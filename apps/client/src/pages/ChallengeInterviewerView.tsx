@@ -4,13 +4,24 @@ import { useAuth } from '@clerk/clerk-react';
 import { apiGet, apiPost, apiPatch, apiDelete } from '../services/api';
 import { useChallengeYjs } from '../hooks/useChallengeYjs';
 import MonacoEditor from '../components/editor/MonacoEditor';
+import { SUPPORTED_LANGUAGES } from '@kodepad/shared';
 import type {
   ChallengeQuestion,
   ChallengeSession,
   ChallengeResult,
   TestCase,
   ChallengeStatus,
+  SupportedLanguage,
 } from '@kodepad/shared';
+
+const DEFAULT_LANGUAGE: SupportedLanguage = 'python';
+
+/** `rooms.language` is free-form text, so narrow it before Monaco sees it. */
+function toSupportedLanguage(value: string | undefined): SupportedLanguage {
+  return value && (SUPPORTED_LANGUAGES as string[]).includes(value)
+    ? (value as SupportedLanguage)
+    : DEFAULT_LANGUAGE;
+}
 
 interface RoomMeta {
   id: string;
@@ -405,7 +416,11 @@ export default function ChallengeInterviewerView() {
           {/* Active candidate editor (read-only) */}
           <div className="flex-1 relative">
             {activeCandidate ? (
-              <CandidateViewer userId={activeCandidate} nanoid={nanoid ?? ''} />
+              <CandidateViewer
+                userId={activeCandidate}
+                nanoid={nanoid ?? ''}
+                language={toSupportedLanguage(room?.language)}
+              />
             ) : (
               <div className="absolute inset-0 flex items-center justify-center">
                 <p className="text-sm text-surface-500">Select a candidate tab to view their live code</p>
@@ -419,11 +434,19 @@ export default function ChallengeInterviewerView() {
 }
 
 // Per-candidate read-only viewer using the challenge Yjs hook
-function CandidateViewer({ userId, nanoid }: { userId: string; nanoid: string }) {
+function CandidateViewer({
+  userId,
+  nanoid,
+  language,
+}: {
+  userId: string;
+  nanoid: string;
+  language: SupportedLanguage;
+}) {
   const yjs = useChallengeYjs({ roomNanoid: nanoid, candidateDbUserId: userId });
   return (
     <>
-      <MonacoEditor yDoc={yjs.doc} provider={yjs.provider} language="python" readOnly filename="solution.py" />
+      <MonacoEditor yDoc={yjs.doc} provider={yjs.provider} language={language} readOnly />
       {!yjs.isConnected && (
         <div className="absolute top-2 right-2 text-[10px] text-surface-500">
           {yjs.isSynced ? 'Syncing...' : 'Connecting...'}

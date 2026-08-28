@@ -22,6 +22,10 @@ import type { AiFeature, AiSessionReport } from '@kodepad/shared';
  * @param context - Optional { char_count?, error_message?, code? }. `code` holds
  *   the generated output and is what feeds `ai_code_blocks` in the session report,
  *   so the `implement` and `test` features must supply it.
+ * @param id - Optional row id. Supply one when the caller has to hand the id to a
+ *   client before the insert can land — ghost text does, because its acceptance
+ *   callback needs a row to point at and its latency budget will not carry two
+ *   lookups plus a write. Left out, Postgres mints the id as usual.
  */
 export async function logAiUsage(
   roomId: string,
@@ -31,9 +35,11 @@ export async function logAiUsage(
   tokens: number,
   accepted: boolean | null = null,
   context?: Record<string, unknown>,
+  id?: string,
 ): Promise<void> {
   try {
     await supabase.from('ai_usage_logs').insert({
+      ...(id ? { id } : {}),
       room_id: roomId,
       user_id: dbUserId,
       feature,

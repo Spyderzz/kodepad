@@ -104,6 +104,8 @@ interface MonacoEditorProps {
   onCodeChange?: (code: string) => void;
   enableGhostText?: boolean;
   aiCodeMarkers?: AiCodeMarker[];
+  /** Room the editor belongs to — attributes AI usage to it. */
+  roomNanoid?: string;
 }
 
 function MonacoEditor({
@@ -117,6 +119,7 @@ function MonacoEditor({
   onCodeChange,
   enableGhostText = true,
   aiCodeMarkers,
+  roomNanoid,
 }: MonacoEditorProps) {
   const editorRef = useRef<monacoEditor.editor.IStandaloneCodeEditor | null>(null);
   const monacoRef = useRef<typeof monacoEditor | null>(null);
@@ -149,6 +152,7 @@ function MonacoEditor({
   const { ghostText, triggerCompletion, acceptGhostText, dismissGhostText } = useGhostText({
     onAccept: handleGhostTextAccept,
     language,
+    roomNanoid,
   });
 
   // ─── Editor Mount ────────────────────────────────────────

@@ -292,6 +292,7 @@ export default function RoomPage() {
             remoteUsers={remoteUsers}
             filename={(currentVfsFile?.path.split('/').pop()) ?? 'main.py'}
             aiCodeMarkers={aiCodeMarkers}
+            roomNanoid={nanoid}
           />
         </div>
 

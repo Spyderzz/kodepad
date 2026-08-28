@@ -110,7 +110,8 @@ app.use(errorHandler);
 
 import { WebSocketServer } from 'ws';
 import { handleWsConnection } from './ws/index.js';
-import { startIdleCleanup } from './ws/yjsHandler.js';
+import { startIdleCleanup, flushAllRooms } from './ws/yjsHandler.js';
+import { flushAllShadowDocs } from './services/contributions.js';
 
 const wss = new WebSocketServer({ noServer: true });
 
@@ -141,21 +142,47 @@ server.listen(config.port, () => {
 
 // ─── Graceful Shutdown ───────────────────────────────────────
 
-function shutdown(signal: string) {
-  logger.info(`Received ${signal}, shutting down gracefully...`);
-  server.close(() => {
-    logger.info('HTTP server closed');
-    process.exit(0);
-  });
+// Deploys send SIGTERM and follow it with SIGKILL, so the flush window is
+// short and shared with whatever else is in flight.
+const SHUTDOWN_DEADLINE_MS = 10_000;
 
-  // Force close after 10s
-  setTimeout(() => {
+let shuttingDown = false;
+
+async function shutdown(signal: string): Promise<void> {
+  // A restart can deliver SIGTERM twice, and a second pass would clear the
+  // intervals out from under the first one's flush.
+  if (shuttingDown) return;
+  shuttingDown = true;
+
+  logger.info(`Received ${signal}, shutting down gracefully...`);
+
+  const forced = setTimeout(() => {
     logger.error('Forced shutdown after timeout');
     process.exit(1);
-  }, 10_000);
+  }, SHUTDOWN_DEADLINE_MS);
+
+  // Stop taking new work first. Editors are told to expect the server back
+  // (1012 Service Restart) so their clients reconnect rather than treating this
+  // as an error, and no update can land on a doc after it has been written.
+  server.close(() => logger.info('HTTP server closed'));
+  for (const client of wss.clients) {
+    client.close(1012, 'Server restarting');
+  }
+
+  // Yjs docs are held in memory between snapshots, so this is what keeps a
+  // deploy from discarding the last minute of every session. Shadow docs are
+  // written on a debounce, so they get the same treatment.
+  try {
+    await Promise.all([flushAllRooms(), flushAllShadowDocs()]);
+  } catch (err) {
+    logger.error('Shutdown flush failed', { error: (err as Error).message });
+  }
+
+  clearTimeout(forced);
+  process.exit(0);
 }
 
-process.on('SIGTERM', () => shutdown('SIGTERM'));
-process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => void shutdown('SIGTERM'));
+process.on('SIGINT', () => void shutdown('SIGINT'));
 
 export { app, server };

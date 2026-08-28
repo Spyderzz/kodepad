@@ -2,72 +2,94 @@
  * Execute Routes — POST /api/v1/execute
  *
  * Proxies code execution requests to Judge0 CE.
- * POST /          — Submit code, returns token
- * GET  /:token    — Poll for execution result
+ * POST /          — Run code, answers with the finished result
+ * GET  /:token    — Fetch a submission by token (fallback for a slow sandbox)
  */
 
 import { Router, type Request, type Response } from 'express';
 import { optionalAuth } from '../middleware/auth.js';
 import { rateLimit } from '../middleware/rateLimit.js';
 import { config } from '../lib/config.js';
-import { submitCode, getSubmission } from '../services/judge0.js';
+import { executeCode, getSubmission } from '../services/judge0.js';
 import { supabase } from '../services/supabase.js';
-import { redis } from '../services/redis.js';
 import { logger } from '../lib/logger.js';
-import type { SupportedLanguage } from '@kodepad/shared';
+import type { ExecutionResult, SupportedLanguage } from '@kodepad/shared';
 import { SUPPORTED_LANGUAGES } from '@kodepad/shared';
 import { AppError } from '../middleware/errorHandler.js';
 
 const router = Router();
 
-const EXEC_CTX_TTL_SECONDS = 900; // 15 min — enough to survive polling
+/** Resolve a Clerk subject to the internal `users.id`, or null. */
+async function resolveUserId(clerkId: string | undefined): Promise<string | null> {
+  if (!clerkId) return null;
+  const { data: user } = await supabase
+    .from('users')
+    .select('id')
+    .eq('clerk_id', clerkId)
+    .maybeSingle();
+  return user?.id ?? null;
+}
 
 /**
- * Store the submit-time context (language, code, room, user) keyed by
- * Judge0 token so the GET /:token poll can log an accurate execution_logs row.
+ * Record a finished run for profile stats.
+ *
+ * The result is written here rather than on a poll: the run is already complete
+ * when this route answers, and the language, source, and caller are all still in
+ * hand. The previous flow had to stash them in Redis under the Judge0 token and
+ * read them back on the poll, which cost a SETEX plus a GET and a DEL per
+ * execution and logged `language: 'unknown'` whenever the stash had expired.
  */
-async function stashExecContext(
-  token: string,
-  ctx: { language: string; code: string; roomNanoid?: string; clerkId?: string; roomId?: string },
-): Promise<void> {
-  try {
-    await redis.setex(`exec:ctx:${token}`, EXEC_CTX_TTL_SECONDS, JSON.stringify(ctx));
-  } catch (err) {
-    logger.debug('Could not stash execution context', { error: (err as Error).message });
+async function logExecution(args: {
+  userId: string;
+  roomId: string | null;
+  language: string;
+  code: string;
+  result: ExecutionResult;
+}): Promise<void> {
+  const timeSec = args.result.time ? parseFloat(args.result.time) : 0;
+  const { error } = await supabase.from('execution_logs').insert({
+    user_id: args.userId,
+    room_id: args.roomId,
+    language: args.language,
+    code: args.code,
+    stdout: args.result.stdout,
+    stderr: args.result.stderr,
+    exit_code: args.result.exit_code,
+    cpu_time_ms: Math.round(timeSec * 1000),
+    memory_kb: args.result.memory,
+    status: args.result.status,
+  });
+  if (error) {
+    logger.debug('Could not log execution', { error: error.message });
   }
 }
 
-async function getExecContext(token: string): Promise<{
-  language: string;
-  code: string;
-  roomId: string | null;
-  clerkId: string | null;
-} | null> {
-  try {
-    const raw = await redis.get(`exec:ctx:${token}`);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as {
-      language?: string;
-      code?: string;
-      roomId?: string | null;
-      clerkId?: string | null;
-    };
-    return {
-      language: parsed.language ?? '',
-      code: parsed.code ?? '',
-      roomId: parsed.roomId ?? null,
-      clerkId: parsed.clerkId ?? null,
-    };
-  } catch {
-    return null;
-  }
+/**
+ * Credit a run towards the college leaderboard, when the room belongs to one.
+ */
+async function recordCollegeRun(
+  room: { room_type?: string | null; owner_id?: string | null },
+  userId: string,
+): Promise<void> {
+  if (room.room_type !== 'college' || !room.owner_id) return;
+
+  const { data: collegeMember } = await supabase
+    .from('college_members')
+    .select('college_id')
+    .eq('user_id', room.owner_id)
+    .maybeSingle();
+
+  if (!collegeMember?.college_id) return;
+
+  const { recordActivity } = await import('../services/collegeCommunity.js');
+  await recordActivity(collegeMember.college_id, userId, 'execution_run', 1);
 }
 
 /**
  * POST /api/v1/execute
  *
- * Submit code for execution. Returns a token immediately.
- * The client polls GET /:token for the result.
+ * Run code and answer with the finished result. The token travels with the
+ * result so a client that would rather poll still can.
  *
  * Body: { language: SupportedLanguage, code: string, stdin?: string }
  * Rate limited per user/IP (judge0.rate_limit_per_min).
@@ -102,70 +124,46 @@ router.post(
       throw new AppError(400, 'UNSUPPORTED_LANGUAGE', `Unsupported language: "${language}"`);
     }
 
-    const token = await submitCode(language as SupportedLanguage, code, stdin);
+    const result = await executeCode(language as SupportedLanguage, code, stdin);
 
-    // Stash submit context for accurate execution_logs on polling
+    // Bookkeeping only from here on: the user has their output, so nothing below
+    // may turn a successful run into an error response.
     const reqUser = (req as { user?: { sub?: string } }).user;
-    let resolvedRoomId: string | null = null;
     try {
-      if (room_nanoid) {
-        const { data: room } = await supabase
-          .from('rooms')
-          .select('id')
-          .eq('nanoid', room_nanoid)
-          .maybeSingle();
-        resolvedRoomId = room?.id ?? null;
-      }
-    } catch {
-      resolvedRoomId = null;
-    }
-    await stashExecContext(token, {
-      language,
-      code,
-      roomId: resolvedRoomId ?? undefined,
-      clerkId: reqUser?.sub,
-      roomNanoid: room_nanoid,
-    });
+      const userId = await resolveUserId(reqUser?.sub);
 
-    // Record college activity for execution if room is a college room
-    if (room_nanoid && reqUser?.sub) {
-      try {
-        // Resolve clerk_id -> db user_id
-        const { data: user } = await supabase
-          .from('users')
-          .select('id')
-          .eq('clerk_id', reqUser.sub)
-          .single();
-
-        if (user) {
-          // Find room and its college (via owner's college membership)
-          const { data: room } = await supabase
+      if (userId) {
+        // One room read serves both the log row and the college credit; these
+        // used to be two separate lookups of the same row.
+        let room: { id: string; room_type: string | null; owner_id: string | null } | null = null;
+        if (room_nanoid) {
+          const { data } = await supabase
             .from('rooms')
             .select('id, room_type, owner_id')
             .eq('nanoid', room_nanoid)
-            .single();
-
-          if (room?.room_type === 'college' && room.owner_id) {
-            const { data: collegeMember } = await supabase
-              .from('college_members')
-              .select('college_id')
-              .eq('user_id', room.owner_id)
-              .maybeSingle();
-
-            if (collegeMember?.college_id) {
-              const { recordActivity } = await import('../services/collegeCommunity.js');
-              await recordActivity(collegeMember.college_id, user.id, 'execution_run', 1);
-            }
-          }
+            .maybeSingle();
+          room = data ?? null;
         }
-      } catch (collegeErr) {
-        logger.debug('Could not record college activity for execution', { error: (collegeErr as Error).message });
+
+        await logExecution({
+          userId,
+          roomId: room?.id ?? null,
+          language,
+          code,
+          result,
+        });
+
+        if (room) {
+          await recordCollegeRun(room, userId);
+        }
       }
+    } catch (err) {
+      logger.debug('Could not record execution', { error: (err as Error).message });
     }
 
     res.json({
       success: true,
-      data: { token },
+      data: result,
     });
   },
 );
@@ -173,8 +171,9 @@ router.post(
 /**
  * GET /api/v1/execute/:token
  *
- * Poll for execution result by token.
- * Returns null result fields when execution is still processing.
+ * Fetch a submission by token. POST already answers with the result, so this is
+ * only reached by a client that chose to poll — it reports status and output and
+ * does not log, since POST owns the `execution_logs` row for the run.
  */
 router.get('/:token', optionalAuth, async (req: Request, res: Response) => {
   const { token } = req.params;
@@ -199,49 +198,6 @@ router.get('/:token', optionalAuth, async (req: Request, res: Response) => {
       },
     });
     return;
-  }
-
-  // Log the completed execution for profile stats (best-effort, non-blocking)
-  try {
-    const ctx = await getExecContext(token);
-    const reqUser = (req as { user?: { sub?: string } }).user;
-    let userId: string | null = null;
-
-    if (reqUser?.sub) {
-      const { data: user } = await supabase
-        .from('users')
-        .select('id')
-        .eq('clerk_id', reqUser.sub)
-        .maybeSingle();
-      userId = user?.id ?? null;
-    } else if (ctx?.clerkId) {
-      const { data: user } = await supabase
-        .from('users')
-        .select('id')
-        .eq('clerk_id', ctx.clerkId)
-        .maybeSingle();
-      userId = user?.id ?? null;
-    }
-
-    if (userId) {
-      const timeSec = result.time ? parseFloat(result.time) : 0;
-      await supabase.from('execution_logs').insert({
-        user_id: userId,
-        room_id: ctx?.roomId ?? null,
-        language: ctx?.language ?? 'unknown',
-        code: ctx?.code ?? '',
-        stdout: result.stdout,
-        stderr: result.stderr,
-        exit_code: result.exit_code,
-        cpu_time_ms: Math.round(timeSec * 1000),
-        memory_kb: result.memory,
-        status: result.status,
-      });
-      // Clean up stash
-      try { await redis.del(`exec:ctx:${token}`); } catch { /* ignore */ }
-    }
-  } catch (logErr) {
-    logger.debug('Could not log execution', { error: (logErr as Error).message });
   }
 
   res.json({

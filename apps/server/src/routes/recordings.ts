@@ -9,7 +9,12 @@ import { Router } from 'express';
 import { requireAuth, optionalAuth } from '../middleware/auth.js';
 import { supabase } from '../services/supabase.js';
 import { logger } from '../lib/logger.js';
-import { getSegments, getRecordingMeta, finalizeRecording } from '../services/recording.js';
+import {
+  getSegments,
+  attachPlaybackUrls,
+  getRecordingMeta,
+  finalizeRecording,
+} from '../services/recording.js';
 
 const router = Router();
 
@@ -81,7 +86,10 @@ router.get('/:nanoid/recording/segments', optionalAuth, async (req, res, next) =
 
     const segments = await getSegments(room.id, fromTs, toTs, limit, offset);
 
-    res.json({ success: true, data: segments });
+    // The access check above is the one gate on these bytes, so the segments can
+    // carry their own signed URLs out and the browser can fetch them from Spaces
+    // directly instead of streaming each one back through the proxy.
+    res.json({ success: true, data: await attachPlaybackUrls(segments) });
   } catch (err) {
     next(err);
   }
