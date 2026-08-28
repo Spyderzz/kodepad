@@ -36,6 +36,8 @@ export function sanitizeSearchTerm(raw: unknown): string | null {
   if (!trimmed) return null;
 
   return trimmed
+    // Matching control characters is the point here, so the rule does not apply.
+    // eslint-disable-next-line no-control-regex
     .replace(/[\u0000-\u001f\u007f]/g, ' ')
     .replace(/[,.:()"\\%*]/g, '_');
 }
@@ -107,6 +109,39 @@ async function getTrendingScores(roomIds: string[]): Promise<Map<string, number>
 }
 
 /**
+ * Scope a room feed to a college through the owner's membership.
+ *
+ * The college tab used to read every verified student's id and hand the array to
+ * `.in('owner_id', userIds)`. PostgREST puts that array in the query string, so a
+ * college of 2,000 students built a URL past the 8 kB limit and the tab answered
+ * `414 URI Too Long` — and the fallback for a college with no members at all was
+ * a `'__none__'` sentinel that a uuid column rejects outright. This join carries
+ * one id no matter how large the college grows.
+ */
+const COLLEGE_OWNER_JOIN = 'users!inner(college_members!inner(college_id))';
+
+/**
+ * Room types a discovery feed may surface. A private room needs an invite code to
+ * join, so its title and join id do not belong in a feed.
+ */
+const DISCOVERABLE_ROOM_TYPES = ['public', 'college'];
+
+/** Shape a room row for the feed: flatten the member count, drop the join keys. */
+function toFeedRoom(
+  r: Record<string, unknown>,
+  extra?: Record<string, unknown>,
+): Record<string, unknown> {
+  return {
+    ...r,
+    member_count: ((r.room_members as Array<{ count: number }>) ?? [])[0]?.count ?? 0,
+    room_members: undefined,
+    // Present only to drive the college join; never part of the payload.
+    users: undefined,
+    ...extra,
+  };
+}
+
+/**
  * Query the discover feed with filters.
  */
 export async function discoverRooms(params: {
@@ -137,18 +172,16 @@ export async function discoverRooms(params: {
         .from('rooms')
         .select('*, room_members(count)')
         .in('id', trendingIds)
+        .in('room_type', DISCOVERABLE_ROOM_TYPES)
         .eq('is_live', true)
         .is('closed_at', null)
         .order('created_at', { ascending: false });
 
       if (rooms) {
         // Attach scores and sort by Redis order
-        const scored = rooms.map((r: Record<string, unknown>) => ({
-          ...r,
-          member_count: ((r.room_members as Array<{ count: number }>) ?? [])[0]?.count ?? 0,
-          trending_score: scores.get(r.id as string) ?? 0,
-          room_members: undefined,
-        }));
+        const scored = rooms.map((r: Record<string, unknown>) =>
+          toFeedRoom(r, { trending_score: scores.get(r.id as string) ?? 0 }),
+        );
         scored.sort((a: Record<string, unknown>, b: Record<string, unknown>) =>
           (b.trending_score as number) - (a.trending_score as number));
 
@@ -159,43 +192,35 @@ export async function discoverRooms(params: {
     // Fallback: return recent rooms if trending set is empty
   }
 
-  // My College tab: filter by user's college
-  if (params.tab === 'my_college' && params.college_id) {
-    // Find users in this college
-    const { data: members } = await supabase
-      .from('college_members')
-      .select('user_id')
-      .eq('college_id', params.college_id);
+  // The college tab is the same feed under a different scope, not a query of its
+  // own. Routed through here it keeps the language and search filters that the
+  // early-returning branch ignored, reports an exact total rather than the length
+  // of the page it just fetched, and surfaces a failed query instead of
+  // swallowing it into an empty feed.
+  //
+  // Only a resolved membership scopes it. `tab=my_college` with no college_id —
+  // an anonymous caller, or a user who has not verified a college — used to fall
+  // through here with the room-type filter skipped, which listed every live
+  // private room's title and join id.
+  const collegeId = params.tab === 'my_college' ? params.college_id : undefined;
 
-    // Find rooms where owner or members are from this college
-    const userIds = (members ?? []).map((m: { user_id: string }) => m.user_id);
-    const { data: collegeRooms } = await supabase
-      .from('rooms')
-      .select('*, room_members(count)')
-      .eq('is_live', true)
-      .is('closed_at', null)
-      .in('owner_id', userIds.length > 0 ? userIds : ['__none__'])
-      .order('created_at', { ascending: false })
-      .range(offset, offset + limit - 1);
-
-    const roomList = (collegeRooms ?? []).map((r: Record<string, unknown>) => ({
-      ...r,
-      member_count: ((r.room_members as Array<{ count: number }>) ?? [])[0]?.count ?? 0,
-      room_members: undefined,
-    }));
-
-    return { rooms: roomList, total: roomList.length };
-  }
-
-  // Default / Live Now tab: most recent public rooms
+  // Live Now by default, scoped to a college when one resolved.
   let query = supabase
     .from('rooms')
-    .select('*, room_members(count)', { count: 'exact' })
+    .select(
+      collegeId ? `*, room_members(count), ${COLLEGE_OWNER_JOIN}` : '*, room_members(count)',
+      { count: 'exact' },
+    )
     .eq('is_live', true)
     .is('closed_at', null);
 
   // Apply filters
-  if (params.tab !== 'my_college') {
+  if (collegeId) {
+    // The `!inner` embed makes it a join; this picks the college out of it.
+    query = query
+      .eq('users.college_members.college_id', collegeId)
+      .in('room_type', DISCOVERABLE_ROOM_TYPES);
+  } else {
     query = query.eq('room_type', 'public');
   }
 
@@ -219,11 +244,11 @@ export async function discoverRooms(params: {
     return { rooms: [], total: 0 };
   }
 
-  const roomList = (rooms ?? []).map((r: Record<string, unknown>) => ({
-    ...r,
-    member_count: ((r.room_members as Array<{ count: number }>) ?? [])[0]?.count ?? 0,
-    room_members: undefined,
-  }));
+  // The select string is chosen at runtime, so supabase-js cannot parse a row
+  // type out of it. The shape is the same either way: a room, plus the embeds
+  // `toFeedRoom` flattens away.
+  const rows = (rooms ?? []) as unknown as Array<Record<string, unknown>>;
+  const roomList = rows.map((r) => toFeedRoom(r));
 
   return { rooms: roomList, total: count ?? roomList.length };
 }

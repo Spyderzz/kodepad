@@ -7,7 +7,12 @@ import { useAuth } from '@clerk/clerk-react';
 import { getSessionToken } from '../../services/api';
 
 interface AIPanelProps {
-  code: string;
+  /**
+   * Read the editor's current text. A getter rather than a string: the panel needs
+   * the code only when a button is pressed, and a prop would have the whole
+   * document re-cloned and re-passed on every keystroke.
+   */
+  getCode: () => string;
   language: string;
   roomNanoid?: string;
   onInsertCode?: (code: string) => void;
@@ -15,7 +20,7 @@ interface AIPanelProps {
 
 type AIFeature = 'explain' | 'fix' | 'test' | null;
 
-export function AIPanel({ code, language, roomNanoid, onInsertCode }: AIPanelProps) {
+export function AIPanel({ getCode, language, roomNanoid, onInsertCode }: AIPanelProps) {
   const { isSignedIn } = useAuth();
   const [activeFeature, setActiveFeature] = useState<AIFeature>(null);
   const [response, setResponse] = useState('');
@@ -25,6 +30,7 @@ export function AIPanel({ code, language, roomNanoid, onInsertCode }: AIPanelPro
   const abortRef = useRef<AbortController | null>(null);
 
   const streamAI = useCallback(async (feature: AIFeature, extraBody: Record<string, unknown> = {}) => {
+    const code = getCode();
     if (!code || !feature) return;
     setActiveFeature(feature);
     setResponse('');
@@ -58,24 +64,54 @@ export function AIPanel({ code, language, roomNanoid, onInsertCode }: AIPanelPro
 
       const decoder = new TextDecoder();
       let fullText = '';
+      // Chunk boundaries are TCP's, not the stream's: a `data: {"token": "..."}`
+      // frame is routinely split across two reads. Whatever follows the last
+      // newline in a chunk is an incomplete line, and has to wait for the next
+      // one — parse it now and JSON.parse is handed half a payload, silently
+      // dropping the words it carried.
+      let pending = '';
+      let ended = false;
 
-      for (;;) {
+      /** Handle one complete SSE line. Returns false once the stream is over. */
+      const consume = (line: string): boolean => {
+        if (!line.startsWith('data: ')) return true;
+        const data = line.slice(6).trim();
+        if (!data) return true;
+        if (data === '[DONE]') return false;
+
+        try {
+          const parsed = JSON.parse(data) as { token?: string; error?: string; done?: boolean };
+          if (parsed.token) {
+            fullText += parsed.token;
+            setResponse(fullText);
+          }
+          // A mid-stream failure arrives as a frame, not a status code, so without
+          // this the panel would present a truncated answer as a complete one.
+          if (parsed.error) setError(parsed.error);
+          if (parsed.done) return false;
+        } catch {
+          // A whole line that still is not JSON — nothing recoverable in it.
+        }
+        return true;
+      };
+
+      while (!ended) {
         const { done, value } = await reader.read();
-        if (done) break;
-        const text = decoder.decode(value, { stream: true });
-        for (const line of text.split('\n')) {
-          if (line.startsWith('data: ')) {
-            const data = line.slice(6);
-            if (data === '[DONE]') break;
-            try {
-              const parsed = JSON.parse(data);
-              if (parsed.token) {
-                fullText += parsed.token;
-                setResponse(fullText);
-              }
-            } catch { /* ignore partial chunk parse errors */ }
+        pending += decoder.decode(value, { stream: !done });
+
+        const lines = pending.split('\n');
+        // Hold the trailing fragment back for the next read. On the last read
+        // there is no next read, so what remains is all there is going to be.
+        pending = done ? '' : (lines.pop() ?? '');
+
+        for (const line of lines) {
+          if (!consume(line)) {
+            ended = true;
+            break;
           }
         }
+
+        if (done) break;
       }
     } catch (err: unknown) {
       if ((err as Error).name === 'AbortError') return;
@@ -84,7 +120,7 @@ export function AIPanel({ code, language, roomNanoid, onInsertCode }: AIPanelPro
       setStreaming(false);
       abortRef.current = null;
     }
-  }, [code, language, roomNanoid]);
+  }, [getCode, language, roomNanoid]);
 
   function handleInsert() {
     if (response && onInsertCode) onInsertCode(response);

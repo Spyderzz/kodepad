@@ -8,7 +8,7 @@
  * - Remote cursor decorations from awareness
  * - AI Ghost text completions (300ms debounce, Tab to accept)
  */
-import { useEffect, useRef, useCallback, memo } from 'react';
+import { useEffect, useRef, useCallback, useImperativeHandle, memo, type Ref } from 'react';
 import Editor, { type OnMount } from '@monaco-editor/react';
 import type * as monacoEditor from 'monaco-editor';
 import { MonacoBinding } from 'y-monaco';
@@ -93,6 +93,12 @@ interface AiCodeMarker {
   generatedAt: string;
 }
 
+/** Imperative surface for reading editor content on demand. */
+export interface MonacoEditorHandle {
+  /** The editor's current text, or `''` before it has mounted. */
+  getCode: () => string;
+}
+
 interface MonacoEditorProps {
   yDoc: Y.Doc | null;
   provider: WebsocketProvider | null;
@@ -101,7 +107,12 @@ interface MonacoEditorProps {
   locks?: Lock[];
   remoteUsers?: RemoteUser[];
   filename?: string;
-  onCodeChange?: (code: string) => void;
+  /**
+   * Read the editor's current text. Exposed as a handle rather than pushed on
+   * every content change: `getValue()` allocates the whole document, and callers
+   * only need it when they run, submit, or ask the AI about the code.
+   */
+  ref?: Ref<MonacoEditorHandle>;
   enableGhostText?: boolean;
   aiCodeMarkers?: AiCodeMarker[];
   /** Room the editor belongs to — attributes AI usage to it. */
@@ -116,7 +127,7 @@ function MonacoEditor({
   locks = [],
   remoteUsers = [],
   filename: _filename = 'main',
-  onCodeChange,
+  ref,
   enableGhostText = true,
   aiCodeMarkers,
   roomNanoid,
@@ -129,6 +140,10 @@ function MonacoEditor({
   const aiDecorationsRef = useRef<string[]>([]);
   const modelRef = useRef<monacoEditor.editor.ITextModel | null>(null);
   const disposablesRef = useRef<monacoEditor.IDisposable[]>([]);
+
+  useImperativeHandle(ref, () => ({
+    getCode: () => editorRef.current?.getValue() ?? '',
+  }), []);
 
   // ─── Ghost Text ──────────────────────────────────────────
 
@@ -174,11 +189,6 @@ function MonacoEditor({
       const binding = new MonacoBinding(ytext, model!, new Set(), awareness);
       bindingRef.current = binding;
     }
-
-    // Content change listener
-    editor.onDidChangeModelContent(() => {
-      if (onCodeChange) onCodeChange(editor.getValue());
-    });
 
     // ─── Ghost Text Keyboard ──────────────────────────────
 
@@ -231,7 +241,7 @@ function MonacoEditor({
       },
     );
     disposablesRef.current.push(completionProvider);
-  }, [yDoc, provider, onCodeChange, language]);
+  }, [yDoc, provider, language]);
 
   // Refs for callbacks (avoid stale closures)
   const ghostTextRef = useRef(ghostText);

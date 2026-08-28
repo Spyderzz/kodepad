@@ -1,10 +1,10 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { useAuth } from '@clerk/clerk-react';
 import { apiGet, apiPost } from '../services/api';
 import { useChallengeYjs } from '../hooks/useChallengeYjs';
 import { executeCode } from '../services/execute';
-import MonacoEditor from '../components/editor/MonacoEditor';
+import MonacoEditor, { type MonacoEditorHandle } from '../components/editor/MonacoEditor';
 import { RunButton } from '../components/execution/RunButton';
 import { ExecutionPanel } from '../components/execution/ExecutionPanel';
 import { SUPPORTED_LANGUAGES } from '@kodepad/shared';
@@ -53,8 +53,16 @@ export default function ChallengeCandidateView() {
   const [remaining, setRemaining] = useState(0);
   const [totalTime, setTotalTime] = useState(0);
 
-  // Editor state
-  const [code, setCode] = useState('');
+  // The editor is the source of truth for the answer, read on demand — pushing
+  // `getValue()` out on every keystroke re-allocated the whole document and
+  // re-rendered this page for each character typed. The starter code stays behind
+  // as the fallback for a candidate who runs before touching the editor.
+  const editorRef = useRef<MonacoEditorHandle>(null);
+  const starterCodeRef = useRef('');
+  const currentCode = useCallback(
+    () => editorRef.current?.getCode() || starterCodeRef.current,
+    [],
+  );
 
   // Execution
   const [isRunning, setIsRunning] = useState(false);
@@ -96,7 +104,7 @@ export default function ChallengeCandidateView() {
     apiGet<ChallengeQuestion[]>(`/rooms/${nanoid}/challenge/questions`)
       .then((qs) => {
         setQuestions(qs);
-        if (qs[0]) setCode(qs[0].starter_code ?? '');
+        if (qs[0]) starterCodeRef.current = qs[0].starter_code ?? '';
       })
       .catch(() => {});
 
@@ -127,7 +135,7 @@ export default function ChallengeCandidateView() {
   const handleQuestionChange = (index: number) => {
     setCurrentQuestion(index);
     const q = questions[index];
-    if (q) setCode(q.starter_code ?? '');
+    if (q) starterCodeRef.current = q.starter_code ?? '';
   };
 
   // ── Run / Submit ──────────────────────────────────────────────
@@ -137,14 +145,14 @@ export default function ChallengeCandidateView() {
     setExecError(null);
     setExecResult(null);
     try {
-      const result = await executeCode(language, code, undefined, nanoid);
+      const result = await executeCode(language, currentCode(), undefined, nanoid);
       setExecResult(result);
     } catch (err) {
       setExecError((err as Error).message || 'Execution failed');
     } finally {
       setIsRunning(false);
     }
-  }, [code, isRunning, nanoid, language]);
+  }, [currentCode, isRunning, nanoid, language]);
 
   const handleSubmit = async () => {
     const q = questions[currentQuestion];
@@ -154,7 +162,7 @@ export default function ChallengeCandidateView() {
     try {
       const res = await apiPost<{ passed: number; total: number }>(`/rooms/${nanoid}/challenge/submit`, {
         question_id: q.id,
-        code,
+        code: currentCode(),
       });
       setSubmitMsg(`Submitted: ${res.passed}/${res.total} tests passed`);
       setExecResult(null);
@@ -269,7 +277,7 @@ export default function ChallengeCandidateView() {
               yDoc={challengeYjs.doc}
               provider={challengeYjs.provider}
               language={language}
-              onCodeChange={setCode}
+              ref={editorRef}
               roomNanoid={nanoid}
             />
             {!challengeYjs.isConnected && (
