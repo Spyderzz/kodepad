@@ -2,6 +2,7 @@ import http from 'node:http';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
+import { WebSocketServer } from 'ws';
 import { config, validateConfig } from './lib/config.js';
 import { logger } from './lib/logger.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
@@ -9,6 +10,11 @@ import { clerkAuth } from './middleware/auth.js';
 import { rateLimit } from './middleware/rateLimit.js';
 import apiRoutes from './routes/index.js';
 import webhookRoutes from './routes/webhooks.js';
+import { handleWsConnection } from './ws/index.js';
+import { startIdleCleanup, startMasterWorker, flushAllRooms } from './ws/yjsHandler.js';
+import { flushAllShadowDocs } from './services/contributions.js';
+import { closePool } from './services/pgPool.js';
+import { flushMessageQueue } from './ws/chatHandler.js';
 
 const app = express();
 const server = http.createServer(app);
@@ -38,9 +44,17 @@ app.use(
         .map(o => o.trim())
         .filter(Boolean);
 
-      // In development, be permissive
+      // In development, allow localhost origins only — not a full wildcard
       if (config.node_env !== 'production') {
-        return callback(null, true);
+        try {
+          const originUrl = new URL(origin);
+          if (originUrl.hostname === 'localhost' || originUrl.hostname === '127.0.0.1') {
+            return callback(null, true);
+          }
+        } catch {
+          // Malformed origin — fall through
+        }
+        // Also check allowedOrigins for dev environments
       }
 
       if (allowedOrigins.includes(origin)) {
@@ -108,17 +122,35 @@ app.use(errorHandler);
 
 // ─── WebSocket Server ────────────────────────────────────────
 
-import { WebSocketServer } from 'ws';
-import { handleWsConnection } from './ws/index.js';
-import { startIdleCleanup, flushAllRooms } from './ws/yjsHandler.js';
-import { flushAllShadowDocs } from './services/contributions.js';
-
 const wss = new WebSocketServer({ noServer: true });
+
+// BUG-033 fix: track concurrent WS connections per IP to prevent DoS.
+const wsConnectionsPerIp = new Map<string, number>();
+const MAX_WS_PER_IP = 50; // Max concurrent WS connections per IP
 
 // Handle WebSocket upgrade requests
 server.on('upgrade', (req, socket, head) => {
   if (req.url?.startsWith('/ws/')) {
+    // Rate-limit WS upgrades per IP before accepting the connection
+    const ip = req.socket.remoteAddress ?? 'unknown';
+    const current = wsConnectionsPerIp.get(ip) ?? 0;
+    if (current >= MAX_WS_PER_IP) {
+      logger.warn('WS upgrade rejected — too many connections from IP', { ip, current });
+      socket.write('HTTP/1.1 429 Too Many Requests\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    wsConnectionsPerIp.set(ip, current + 1);
+
     wss.handleUpgrade(req, socket, head, (ws) => {
+      ws.on('close', () => {
+        const count = (wsConnectionsPerIp.get(ip) ?? 1) - 1;
+        if (count <= 0) {
+          wsConnectionsPerIp.delete(ip);
+        } else {
+          wsConnectionsPerIp.set(ip, count);
+        }
+      });
       handleWsConnection(ws, req);
     });
   } else {
@@ -126,8 +158,9 @@ server.on('upgrade', (req, socket, head) => {
   }
 });
 
-// Start idle room cleanup (1h interval)
+// Start idle room cleanup (1h interval) and master snapshot/recording sweeper (10s interval)
 startIdleCleanup();
+startMasterWorker();
 
 // ─── Start ───────────────────────────────────────────────────
 
@@ -144,7 +177,7 @@ server.listen(config.port, () => {
 
 // Deploys send SIGTERM and follow it with SIGKILL, so the flush window is
 // short and shared with whatever else is in flight.
-const SHUTDOWN_DEADLINE_MS = 10_000;
+const SHUTDOWN_DEADLINE_MS = 14_000;
 
 let shuttingDown = false;
 
@@ -173,10 +206,16 @@ async function shutdown(signal: string): Promise<void> {
   // deploy from discarding the last minute of every session. Shadow docs are
   // written on a debounce, so they get the same treatment.
   try {
-    await Promise.all([flushAllRooms(), flushAllShadowDocs()]);
+    await Promise.all([flushAllRooms(), flushAllShadowDocs(), flushMessageQueue()]);
   } catch (err) {
     logger.error('Shutdown flush failed', { error: (err as Error).message });
   }
+
+  // After the flush, never before it: the flush may be the only thing still holding
+  // a pooled connection. Left undrained, these connections sit on the pooler until it
+  // times them out, so the replacing process competes with this one's remains for a
+  // pool that is already full.
+  await closePool();
 
   clearTimeout(forced);
   process.exit(0);
@@ -184,5 +223,10 @@ async function shutdown(signal: string): Promise<void> {
 
 process.on('SIGTERM', () => void shutdown('SIGTERM'));
 process.on('SIGINT', () => void shutdown('SIGINT'));
+
+// BUG-041 fix: catch unhandled promise rejections so they don't crash the process.
+process.on('unhandledRejection', (reason) => {
+  logger.error('Unhandled promise rejection', { error: reason instanceof Error ? reason.message : String(reason), stack: reason instanceof Error ? reason.stack : undefined });
+});
 
 export { app, server };

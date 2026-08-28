@@ -655,6 +655,34 @@ export interface ServerConfig {
     url: string;
     anon_key: string;
     service_role_key: string;
+
+    /**
+     * PostgREST endpoint reads may be served from. Defaults to `url`, so an
+     * unconfigured deployment sends every query to the primary exactly as before.
+     * Point it at a read replica to move the read-only surfaces off the primary —
+     * only paths that tolerate replication lag are routed here.
+     */
+    read_url: string;
+  };
+
+  /**
+   * Direct Postgres access. Application queries go over PostgREST; this covers the
+   * SQL surface that cannot — and the pooler in front of it.
+   */
+  database: {
+    /**
+     * Transaction-mode pooler URI (PgBouncer, or Supabase's pooler on 6543). Empty
+     * disables the pool: nothing connects, and the SQL helpers refuse to run.
+     */
+    pool_url: string;
+    /** Server connections this process may hold through the pooler. */
+    pool_max: number;
+    /** How long an idle pooled connection is kept before it is released. */
+    pool_idle_ms: number;
+    /** Client-side query deadline. `services/pgPool.ts` explains why not `statement_timeout`. */
+    query_timeout_ms: number;
+    /** How long to wait for the pooler to hand over a connection. */
+    connect_timeout_ms: number;
   };
 
   redis: {

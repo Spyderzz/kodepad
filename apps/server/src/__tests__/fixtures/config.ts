@@ -30,7 +30,19 @@ export const testConfig: ServerConfig = {
   },
 
   clerk: { secret_key: 'test', publishable_key: 'test', webhook_secret: 'test' },
-  supabase: { url: 'https://test.supabase.co', anon_key: 'test', service_role_key: 'test' },
+  supabase: {
+    url: 'https://test.supabase.co',
+    anon_key: 'test',
+    service_role_key: 'test',
+    read_url: 'https://test.supabase.co',
+  },
+  database: {
+    pool_url: '',
+    pool_max: 10,
+    pool_idle_ms: 10_000,
+    query_timeout_ms: 8_000,
+    connect_timeout_ms: 5_000,
+  },
   redis: { url: 'redis://localhost:6379' },
   judge0: { url: 'http://localhost:2358', auth_token: 'test', rate_limit_per_min: 10, timeout: 30000 },
   groq: { api_key: 'test', model: 'test', rate_limit_per_min: 20 },

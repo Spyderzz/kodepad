@@ -60,7 +60,7 @@ const { mockRedis, mockSupabase, pipelineCalls, hgetallKeys, selectFilters } = v
 });
 
 vi.mock('../services/redis.js', () => ({ redis: mockRedis }));
-vi.mock('../services/supabase.js', () => ({ supabase: mockSupabase }));
+vi.mock('../services/supabase.js', () => ({ supabase: mockSupabase, supabaseRead: mockSupabase }));
 
 const COLLEGE = 'college-1';
 const WEEK = '2026-35';

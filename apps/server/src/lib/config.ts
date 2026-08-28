@@ -22,6 +22,8 @@ function optionalInt(key: string, fallback: number): number {
   return isNaN(parsed) ? fallback : parsed;
 }
 
+const supabaseUrl = required('SUPABASE_URL');
+
 export const config: ServerConfig = {
   port: optionalInt('PORT', 3001),
   node_env: optional('NODE_ENV', 'development'),
@@ -30,7 +32,8 @@ export const config: ServerConfig = {
   // Behind nginx on the Droplet this is 1. Left at 0 in development where the
   // server is reached directly. Set it too high and clients can spoof their own
   // IP via X-Forwarded-For, defeating IP-keyed rate limits.
-  trust_proxy: optionalInt('TRUST_PROXY', 0),
+  // BUG-039 fix: clamp to 0-2 to prevent misconfiguration.
+  trust_proxy: Math.min(2, Math.max(0, optionalInt('TRUST_PROXY', 0))),
 
   rate_limit: {
     // Broad per-identity ceiling on the whole API. Generous enough for a busy
@@ -52,9 +55,24 @@ export const config: ServerConfig = {
   },
 
   supabase: {
-    url: required('SUPABASE_URL'),
+    url: supabaseUrl,
     anon_key: required('SUPABASE_ANON_KEY'),
     service_role_key: required('SUPABASE_SERVICE_ROLE_KEY'),
+    // Unset means "same endpoint as writes", which is the behaviour every
+    // deployment had before read routing existed.
+    read_url: optional('SUPABASE_READ_URL', '') || supabaseUrl,
+  },
+
+  database: {
+    // Transaction-mode pooler for the direct-SQL surface. Empty by default:
+    // PostgREST carries the application's queries, so nothing needs a socket.
+    pool_url: optional('DATABASE_POOL_URL', ''),
+    // A pooler exists to keep server connections scarce. Ten per process against
+    // a 6-connection-per-client PgBouncer pool is already generous.
+    pool_max: optionalInt('DATABASE_POOL_MAX', 10),
+    pool_idle_ms: optionalInt('DATABASE_POOL_IDLE_MS', 10_000),
+    query_timeout_ms: optionalInt('DATABASE_QUERY_TIMEOUT_MS', 8_000),
+    connect_timeout_ms: optionalInt('DATABASE_POOL_CONNECT_TIMEOUT_MS', 5_000),
   },
 
   redis: {
@@ -100,9 +118,31 @@ export const config: ServerConfig = {
     bucket: optional('SPACES_BUCKET', 'kodepad-recordings'),
     access_key: optional('SPACES_ACCESS_KEY', ''),
     secret_key: optional('SPACES_SECRET_KEY', ''),
-    cdn_url: optional('SPACES_CDN_URL', ''),
+    // CDN edge in front of the Space. Public recording playback is served from
+    // here; a trailing slash is stripped so the key can be appended directly.
+    cdn_url: optional('SPACES_CDN_URL', '').trim().replace(/[/]+$/, ''),
   },
 };
+
+/**
+ * Does this URI look like it points at a pooler running in transaction mode?
+ *
+ * Supabase exposes transaction mode on 6543 and session mode on 5432 of the same
+ * pooler host; PgBouncer's convention is 6432, and drivers that need to disable
+ * prepared statements pass `pgbouncer=true`. None of these is authoritative — the
+ * pool mode lives in the pooler's own config — so this only decides whether to
+ * warn, never whether to connect.
+ */
+function looksLikeTransactionPooler(uri: string): boolean {
+  try {
+    const parsed = new URL(uri);
+    if (parsed.port === '6543' || parsed.port === '6432') return true;
+    if (parsed.searchParams.get('pgbouncer') === 'true') return true;
+    return parsed.searchParams.get('pool_mode') === 'transaction';
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Validate critical config at startup.
@@ -120,9 +160,8 @@ export function validateConfig(): string[] {
     if (!config.github.token) {
       warnings.push('GITHUB_TOKEN is not set — GitHub import will be rate-limited heavily.');
     }
-    if (!config.resend.api_key) {
-      warnings.push('RESEND_API_KEY is not set — college verification emails will fail.');
-    }
+    // BUG-037 fix: RESEND_API_KEY is required() so the warning was dead code.
+    // If it were missing, required() would have already thrown.
     if (!config.gemini.api_key) {
       warnings.push('GEMINI_API_KEY is not set — AI features will be unavailable.');
     }
@@ -135,6 +174,18 @@ export function validateConfig(): string[] {
     if (!config.judge0.auth_token) {
       warnings.push('JUDGE0_AUTH_TOKEN is not set — Judge0 instances secured with auth will reject submissions.');
     }
+    if (!config.spaces.cdn_url) {
+      warnings.push('SPACES_CDN_URL is not set — public recording playback will be served from the Spaces origin, with no edge caching.');
+    }
+    // A direct or session-mode URI here would defeat the point: one server
+    // connection is held per pooled client and the pool stops being a pool.
+    if (config.database.pool_url && !looksLikeTransactionPooler(config.database.pool_url)) {
+      warnings.push('DATABASE_POOL_URL does not look like a transaction-mode pooler (expected port 6543/6432 or pgbouncer=true) — verify it is not the direct connection string.');
+    }
+  }
+
+  if (config.database.pool_url && config.database.pool_max > 20) {
+    warnings.push(`DATABASE_POOL_MAX is ${config.database.pool_max} — a transaction pooler multiplexes, so a high per-process ceiling only moves the queue.`);
   }
 
   return warnings;

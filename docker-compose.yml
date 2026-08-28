@@ -22,6 +22,47 @@ services:
     networks:
       - kodepad-net
 
+  # ─── PgBouncer (transaction pooling) ─────────────────────
+  # Only the direct-SQL surface goes through here: PostgREST carries the
+  # application's queries and does its own multiplexing. What this bounds is the
+  # connection churn of migrations and maintenance jobs, which open a connection,
+  # use it briefly, and drop it — several PM2 workers doing that at once is what
+  # exhausts Postgres' max_connections.
+  #
+  # Transaction mode is the point and also the constraint: a server connection is
+  # returned to the pool at every COMMIT, so nothing session-scoped survives —
+  # no advisory locks, no SET, no named prepared statements. `npm run migrate`
+  # relies on all three and refuses to run against this port for that reason;
+  # point DATABASE_URL at postgres:5432 and DATABASE_POOL_URL here.
+  pgbouncer:
+    image: edoburu/pgbouncer:v1.25.2-p0
+    container_name: kodepad-pgbouncer
+    environment:
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USER: kodepad
+      DB_PASSWORD: kodepad_dev
+      DB_NAME: kodepad
+      POOL_MODE: transaction
+      AUTH_TYPE: scram-sha-256
+      # Clients may queue here; server connections stay scarce. That ratio is the
+      # whole reason a pooler exists — 100 callers over 20 real connections.
+      MAX_CLIENT_CONN: 100
+      DEFAULT_POOL_SIZE: 20
+      # `pg` sends extra_float_digits at startup, and any client library may send
+      # more. PgBouncer refuses startup parameters it has not been told to ignore,
+      # which surfaces as a connection failure rather than a query failure.
+      IGNORE_STARTUP_PARAMETERS: extra_float_digits,options
+    ports:
+      - "6432:6432"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # No healthcheck: the image ships PgBouncer alone, with no psql or pg_isready to
+    # probe itself with, and a shell TCP test needs a shell this image does not have.
+    networks:
+      - kodepad-net
+
   # ─── Redis 7.4 ───────────────────────────────────────────
   redis:
     image: redis:7.4-alpine

@@ -197,4 +197,55 @@ describe('migrate', () => {
     expect(pg.calls.some((c) => c.sql.includes('pg_advisory_lock'))).toBe(true);
     expect(pg.calls.some((c) => c.sql.includes('pg_advisory_unlock'))).toBe(true);
   });
+
+  // The lock above is exactly what a transaction pooler takes away: it belongs to a
+  // session, and a session there lasts until the next COMMIT. Nothing errors — the
+  // runner simply stops serializing anything — so the endpoint has to be refused.
+  describe('pooler guard', () => {
+    it.each([
+      ['a Supavisor transaction port', 'postgresql://u:p@pool.supabase.com:6543/postgres'],
+      ['a PgBouncer port', 'postgresql://u:p@pgbouncer:6432/kodepad'],
+      ['an explicit driver flag', 'postgresql://u:p@pool.test:5432/postgres?pgbouncer=true'],
+      ['a declared pool mode', 'postgresql://u:p@pool.test:5432/postgres?pool_mode=transaction'],
+    ])('refuses %s before connecting', async (_label, uri) => {
+      const { migrate } = await import('../db/migrate.js');
+      process.env.DATABASE_URL = uri;
+      pg.connected = false;
+
+      await expect(migrate()).rejects.toThrow(/transaction-mode pooler/);
+      // Refused up front: a half-applied migration is worse than an unapplied one.
+      expect(pg.connected).toBe(false);
+      expect(executedSql()).toEqual([]);
+    });
+
+    it('runs against the direct connection string', async () => {
+      const { migrate } = await import('../db/migrate.js');
+      process.env.DATABASE_URL = 'postgresql://u:p@db.test.supabase.co:5432/postgres';
+
+      await expect(migrate()).resolves.toBeUndefined();
+      expect(pg.ledger).toHaveLength(2);
+    });
+
+    it('can be overridden for an endpoint that really is session-pooled', async () => {
+      const { migrate } = await import('../db/migrate.js');
+      process.env.DATABASE_URL = 'postgresql://u:p@pgbouncer:6432/kodepad';
+
+      // The port is a convention, not a fact — the pool mode lives in the pooler's
+      // own config — so the guard is a refusal that can be overridden, not a verdict.
+      await expect(migrate({ allowPooler: true })).resolves.toBeUndefined();
+      expect(pg.ledger).toHaveLength(2);
+    });
+
+    it('takes the override from the environment for a deploy script', async () => {
+      const { migrate } = await import('../db/migrate.js');
+      process.env.DATABASE_URL = 'postgresql://u:p@pgbouncer:6432/kodepad';
+      process.env.MIGRATE_ALLOW_POOLER = '1';
+
+      try {
+        await expect(migrate()).resolves.toBeUndefined();
+      } finally {
+        delete process.env.MIGRATE_ALLOW_POOLER;
+      }
+    });
+  });
 });

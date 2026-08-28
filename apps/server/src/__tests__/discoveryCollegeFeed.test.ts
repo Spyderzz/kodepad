@@ -20,7 +20,7 @@ const { mockSupabase, mockRedis } = vi.hoisted(() => ({
   },
 }));
 
-vi.mock('../services/supabase.js', () => ({ supabase: mockSupabase }));
+vi.mock('../services/supabase.js', () => ({ supabase: mockSupabase, supabaseRead: mockSupabase }));
 vi.mock('../services/redis.js', () => ({ redis: mockRedis }));
 
 /** One call on the query builder: `[method, ...args]`. */

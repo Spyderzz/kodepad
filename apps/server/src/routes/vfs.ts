@@ -118,10 +118,21 @@ router.post('/:nanoid/vfs/files', requireAuth, async (req, res, next) => {
       return;
     }
 
-    // Validate path
-    const validPath = /^[\w\-./]+$/.test(path) && !path.includes('..');
+    // Validate path: must be a relative path without traversal attacks
+    // - No leading slash (absolute paths)
+    // - No leading dot (hidden files / current-dir)
+    // - No '..' segments (path traversal)
+    // - No consecutive slashes
+    // - Only alphanumeric, hyphens, underscores, dots, and slashes
+    // - Max 255 chars
+    const validPath = /^[a-zA-Z0-9_][a-zA-Z0-9_\-./]*$/.test(path)
+      && !path.includes('..')
+      && !path.includes('//')
+      && !path.startsWith('/')
+      && !path.startsWith('.')
+      && path.length <= 255;
     if (!validPath) {
-      res.status(400).json({ success: false, error: { code: 'VALIDATION', message: 'Invalid file path' } });
+      res.status(400).json({ success: false, error: { code: 'VALIDATION', message: 'Invalid file path. Must be a relative path without special characters.' } });
       return;
     }
 

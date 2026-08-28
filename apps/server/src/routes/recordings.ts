@@ -64,7 +64,11 @@ router.get('/:nanoid/recording/segments', optionalAuth, async (req, res, next) =
     // Check access: room member or public room
     const reqAny = req as unknown as Record<string, unknown>;
     const clerkId = (reqAny.user as { sub?: string })?.sub ?? null;
-    let hasAccess = room.room_type === 'public';
+    // The same fact decides two things: whether an unauthenticated caller gets in,
+    // and whether the URLs handed back may be shared between callers at a CDN edge.
+    // Reading it once keeps those two answers from ever disagreeing.
+    const isPublic = room.room_type === 'public';
+    let hasAccess = isPublic;
 
     if (!hasAccess && clerkId) {
       const dbUserId = await resolveDbUserId(clerkId);
@@ -89,7 +93,7 @@ router.get('/:nanoid/recording/segments', optionalAuth, async (req, res, next) =
     // The access check above is the one gate on these bytes, so the segments can
     // carry their own signed URLs out and the browser can fetch them from Spaces
     // directly instead of streaming each one back through the proxy.
-    res.json({ success: true, data: await attachPlaybackUrls(segments) });
+    res.json({ success: true, data: await attachPlaybackUrls(segments, { cacheable: isPublic }) });
   } catch (err) {
     next(err);
   }

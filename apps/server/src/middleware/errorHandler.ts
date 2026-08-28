@@ -20,12 +20,15 @@ export function errorHandler(
   _next: NextFunction,
 ): void {
   if (err instanceof AppError) {
+    // BUG-030 fix: don't leak internal details (Judge0 error bodies, DB errors)
+    // to clients in production. Only include details in development.
+    const isProduction = process.env.NODE_ENV === 'production';
     res.status(err.statusCode).json({
       success: false,
       error: {
         code: err.code,
         message: err.message,
-        details: err.details,
+        ...(isProduction ? {} : { details: err.details }),
       },
     });
     return;

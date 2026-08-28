@@ -31,6 +31,13 @@ export default defineConfig({
       GITHUB_TOKEN: 'mock-github-token-for-testing',
       GITHUB_CLIENT_ID: '',
       GITHUB_CLIENT_SECRET: '',
+      // Pinned empty rather than left unset: dotenv does not overwrite an existing
+      // `process.env` entry, so without these a developer's own `apps/server/.env`
+      // would leak a CDN host, a read endpoint, or a live pooler URI into the suites
+      // and change what they assert.
+      SPACES_CDN_URL: '',
+      SUPABASE_READ_URL: '',
+      DATABASE_POOL_URL: '',
       NODE_ENV: 'test',
     },
   },

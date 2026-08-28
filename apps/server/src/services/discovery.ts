@@ -4,7 +4,7 @@
  * Tracks room activity in Redis sorted sets for trending calculations.
  * Returns paginated discoverable rooms with filters.
  */
-import { supabase } from './supabase.js';
+import { supabaseRead } from './supabase.js';
 import { redis } from './redis.js';
 import { logger } from '../lib/logger.js';
 
@@ -168,7 +168,7 @@ export async function discoverRooms(params: {
     const scores = await getTrendingScores(trendingIds);
 
     if (trendingIds.length > 0) {
-      const { data: rooms } = await supabase
+      const { data: rooms } = await supabaseRead
         .from('rooms')
         .select('*, room_members(count)')
         .in('id', trendingIds)
@@ -205,7 +205,12 @@ export async function discoverRooms(params: {
   const collegeId = params.tab === 'my_college' ? params.college_id : undefined;
 
   // Live Now by default, scoped to a college when one resolved.
-  let query = supabase
+  //
+  // Read-routed: a feed is a snapshot of what other people are doing, so a room that
+  // went live a moment ago showing up on the next poll instead of this one is not a
+  // defect. Nothing here gates access — a private room is excluded by the query, not
+  // by a permission read that a stale replica could answer wrongly.
+  let query = supabaseRead
     .from('rooms')
     .select(
       collegeId ? `*, room_members(count), ${COLLEGE_OWNER_JOIN}` : '*, room_members(count)',
@@ -257,7 +262,7 @@ export async function discoverRooms(params: {
  * Get list of available languages for filtering.
  */
 export async function getLanguages(): Promise<string[]> {
-  const { data } = await supabase
+  const { data } = await supabaseRead
     .from('rooms')
     .select('language')
     .eq('is_live', true)

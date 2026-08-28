@@ -11,6 +11,9 @@ const { mockSupabase } = vi.hoisted(() => ({
 
 vi.mock('../services/supabase.js', () => ({
   supabase: mockSupabase,
+  // Unset SUPABASE_READ_URL means reads land on the primary, so both names are the
+  // same client here — exactly as in a deployment with no replica.
+  supabaseRead: mockSupabase,
 }));
 
 vi.mock('../services/clerk.js', () => ({

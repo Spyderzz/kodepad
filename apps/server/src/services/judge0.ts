@@ -188,8 +188,9 @@ export async function submitCode(
  * Returns null if still processing (status 1 or 2).
  */
 export async function getSubmission(token: string): Promise<ExecutionResult | null> {
+  // BUG-045 fix: URL-encode the token to prevent path traversal or URL breakage
   const result = await judge0Fetch<Judge0Result>(
-    `/submissions/${token}?base64_encoded=false`,
+    `/submissions/${encodeURIComponent(token)}?base64_encoded=false`,
     { method: 'GET' },
   );
 

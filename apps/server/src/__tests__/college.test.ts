@@ -12,8 +12,12 @@ vi.mock('../services/resend.js', () => ({
   OTP_TTL_MINUTES: 10,
 }));
 
+const { mockSupabaseClient } = vi.hoisted(() => ({
+  mockSupabaseClient: { from: vi.fn(), rpc: vi.fn() },
+}));
 vi.mock('../services/supabase.js', () => ({
-  supabase: { from: vi.fn(), rpc: vi.fn() },
+  supabase: mockSupabaseClient,
+  supabaseRead: mockSupabaseClient,
 }));
 
 const redisStore = new Map<string, { value: string; ttl: number; expires: number }>();

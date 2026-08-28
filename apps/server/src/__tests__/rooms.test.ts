@@ -331,6 +331,7 @@ describe('Room System — HTTP Integration', () => {
       makeDb([
         { data: roomForCaller('owner'), error: null },
         { data: [], error: null },
+        { data: { id: 'rm1', user_id: 'u2' }, error: null },
         { data: { id: 'lk1', room_id: 'r1', user_id: 'u2', start_line: 10, end_line: 20, lock_type: 'hard', created_at: '2026-01-01T00:00:00.000Z' }, error: null },
       ]);
 

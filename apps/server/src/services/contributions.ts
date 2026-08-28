@@ -12,7 +12,9 @@ import * as Y from 'yjs';
 import { supabase } from './supabase.js';
 import { redis } from './redis.js';
 import { logger } from '../lib/logger.js';
+import { invalidateCachedRoom } from '../lib/cache.js';
 import { getRoomState } from '../ws/roomState.js';
+import { cleanupShadowDoc } from '../ws/shadowHandler.js';
 import type { ContributionRequestRow } from '../db/schema.js';
 import { recordActivity as recordCollegeActivity } from './collegeCommunity.js';
 
@@ -172,6 +174,13 @@ export async function approveRequest(
   if (fetchError || !request) throw new Error('Request not found');
   if (request.status !== 'pending') throw new Error('Request is not pending');
 
+  // BUG-027 fix: reject requests whose TTL has already passed
+  if (new Date(request.expires_at) <= new Date()) {
+    // Mark the request as expired rather than silently approving a stale one
+    await supabase.from('contribution_requests').update({ status: 'expired' }).eq('id', requestId);
+    throw new Error('Request has expired');
+  }
+
   // Get the current main room YDoc state
   const roomState = getRoomState(roomNanoid);
   if (!roomState) throw new Error('Room not active — no YDoc state available');
@@ -211,13 +220,25 @@ export async function approveRequest(
   return data;
 }
 
-/**
- * Reject a contribution request (no shadow doc needed).
- */
 export async function rejectRequest(
   requestId: string,
   decidedBy: string,
 ): Promise<ContributionRequestRow> {
+  // 1. Clean up in-memory pending write
+  for (const [key, pending] of pendingShadowWrites.entries()) {
+    if (pending.requestId === requestId) {
+      clearTimeout(pending.timer);
+      pending.doc.destroy();
+      pendingShadowWrites.delete(key);
+      await redis.del(key);
+      break;
+    }
+  }
+
+  // BUG-025 fix: evict from shadowHandler in-memory docs map
+  cleanupShadowDoc(requestId);
+
+  // 2. Mark rejected in database
   const { data, error } = await supabase
     .from('contribution_requests')
     .update({
@@ -291,6 +312,7 @@ export async function mergeRequest(
   // any edit still behind the timer rather than let it recreate the key.
   cancelShadowPersist(roomNanoid, requestId);
   await redis.del(shadowKey(roomNanoid, requestId));
+  cleanupShadowDoc(requestId);
 
   // Update request status
   const { data, error } = await supabase
@@ -448,6 +470,7 @@ export async function checkAutoPromotion(
       return false;
     }
 
+    invalidateCachedRoom(roomNanoid);
     logger.info('Auto-promoted contributor to collaborator', {
       room_id: roomId,
       user_id: userId,

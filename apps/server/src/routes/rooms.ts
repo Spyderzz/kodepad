@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import { requireAuth, optionalAuth } from '../middleware/auth.js';
 import { supabase } from '../services/supabase.js';
 import { logger } from '../lib/logger.js';
+import { invalidateCachedRoom } from '../lib/cache.js';
 import type { RoomRow } from '../db/schema.js';
 
 const router = Router();
@@ -10,12 +11,23 @@ const router = Router();
 // ─── Helpers ───────────────────────────────────────────────────
 
 /**
- * Generate a URL-safe short ID from crypto.randomUUID().
- * 12 chars by default (72 bits of entropy) — sufficient for room nanoids.
- * 8 chars for invite codes.
+ * URL-safe alphabet for nanoid-style IDs.
+ * 64 characters → 6 bits per char → 12 chars = 72 bits, 16 chars = 96 bits.
+ */
+const NANOID_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+
+/**
+ * Generate a cryptographically secure URL-safe short ID.
+ * 12 chars for room nanoids (72 bits of entropy).
+ * 16 chars for invite codes (96 bits — brute-force resistant).
  */
 function generateNanoid(length: number = 12): string {
-  return crypto.randomUUID().replace(/-/g, '').slice(0, length);
+  const bytes = crypto.getRandomValues(new Uint8Array(length));
+  let id = '';
+  for (let i = 0; i < length; i++) {
+    id += NANOID_ALPHABET[bytes[i] & 63];
+  }
+  return id;
 }
 
 /**
@@ -215,7 +227,9 @@ router.post('/', requireAuth, async (req, res, next) => {
         description: description?.trim() ?? '',
         room_type: room_type ?? 'public',
         language: language ?? 'python',
-        tags: Array.isArray(tags) ? tags : [],
+        tags: Array.isArray(tags)
+          ? tags.slice(0, 20).map((t: unknown) => String(t).slice(0, 50).trim()).filter(Boolean)
+          : [],
         owner_id: dbUserId,
         spectator_delay: 0,
         is_live: true,
@@ -240,8 +254,14 @@ router.post('/', requireAuth, async (req, res, next) => {
     });
 
     if (memberError) {
-      logger.error('Failed to add owner to room_members', { error: memberError.message, room_id: room.id });
-      // Non-fatal — room still exists
+      logger.error('Failed to add owner to room_members — rolling back room', { error: memberError.message, room_id: room.id });
+      // Roll back: delete the orphaned room so it doesn't become unmanageable
+      await supabase.from('rooms').delete().eq('id', room.id);
+      res.status(500).json({
+        success: false,
+        error: { code: 'CREATE_FAILED', message: 'Failed to create room' },
+      });
+      return;
     }
 
     // Record college leaderboard activity for college room creation
@@ -283,7 +303,7 @@ router.get('/', optionalAuth, async (req, res, next) => {
   try {
     const { data: rooms, error } = await supabase
       .from('rooms')
-      .select('*, room_members(count)')
+      .select('id, nanoid, title, description, room_type, language, tags, is_live, owner_id, spectator_delay, created_at, closed_at, room_members(count)')
       .eq('is_live', true)
       .eq('room_type', 'public')
       .is('closed_at', null)
@@ -383,6 +403,48 @@ router.patch('/:nanoid', requireAuth, async (req, res, next) => {
         });
         return;
       }
+
+      // BUG-004 fix: college rooms require college verification
+      if (updates.room_type === 'college') {
+        const { data: ownerUser } = await supabase
+          .from('users')
+          .select('college_verified_at')
+          .eq('id', dbUserId)
+          .single();
+
+        if (!ownerUser?.college_verified_at) {
+          res.status(403).json({
+            success: false,
+            error: { code: 'COLLEGE_NOT_VERIFIED', message: 'You must verify your college email to set room type to college' },
+          });
+          return;
+        }
+      }
+    }
+
+    // Validate spectator_delay bounds (stored as seconds)
+    if (updates.spectator_delay !== undefined) {
+      const delay = Number(updates.spectator_delay);
+      if (!Number.isFinite(delay) || delay < 0 || delay > 60) {
+        res.status(400).json({
+          success: false,
+          error: { code: 'VALIDATION', message: 'spectator_delay must be a number between 0 and 60 (seconds)' },
+        });
+        return;
+      }
+      updates.spectator_delay = Math.round(delay);
+    }
+
+    // Validate tags size and content
+    if (updates.tags !== undefined) {
+      if (!Array.isArray(updates.tags)) {
+        res.status(400).json({
+          success: false,
+          error: { code: 'VALIDATION', message: 'tags must be an array' },
+        });
+        return;
+      }
+      updates.tags = (updates.tags as unknown[]).slice(0, 20).map((t: unknown) => String(t).slice(0, 50).trim()).filter(Boolean);
     }
 
     if (Object.keys(updates).length === 0) {
@@ -409,6 +471,7 @@ router.patch('/:nanoid', requireAuth, async (req, res, next) => {
       return;
     }
 
+    invalidateCachedRoom(nanoid);
     res.json({ success: true, data });
   } catch (err: unknown) {
     const e = err as { statusCode?: number; code?: string; message?: string };
@@ -446,6 +509,7 @@ router.delete('/:nanoid', requireAuth, async (req, res, next) => {
       return;
     }
 
+    invalidateCachedRoom(nanoid);
     // Clean up the in-memory Yjs doc + recording for this room
     try {
       const { cleanupRoom } = await import('../ws/yjsHandler.js');
@@ -496,6 +560,7 @@ router.post('/:nanoid/close', requireAuth, async (req, res, next) => {
       return;
     }
 
+    invalidateCachedRoom(nanoid);
     // Clean up the in-memory Yjs doc + recording for this room (best-effort)
     try {
       const { cleanupRoom } = await import('../ws/yjsHandler.js');
@@ -694,11 +759,25 @@ router.post('/:nanoid/join', optionalAuth, async (req, res, next) => {
         return;
       }
 
-      // Increment use_count
-      await supabase
+      // Atomic use_count increment with max_uses guard to prevent race conditions.
+      // The WHERE clause ensures the update only succeeds if use_count is still
+      // below max_uses, preventing TOCTOU races from concurrent requests.
+      const { data: updatedInvite, error: incError } = await supabase
         .from('room_invites')
         .update({ use_count: invite.use_count + 1 })
-        .eq('id', invite.id);
+        .eq('id', invite.id)
+        .lt('use_count', invite.max_uses > 0 ? invite.max_uses : 2147483647)
+        .select('id')
+        .maybeSingle();
+
+      if (incError || !updatedInvite) {
+        // The WHERE guard rejected the update — another request beat us
+        res.status(403).json({
+          success: false,
+          error: { code: 'INVITE_EXHAUSTED', message: 'This invite has reached its maximum uses' },
+        });
+        return;
+      }
     }
 
     // Anonymous spectators — return room info without creating a member record
@@ -724,6 +803,7 @@ router.post('/:nanoid/join', optionalAuth, async (req, res, next) => {
     if (joinError) {
       // Unique constraint violation (race condition) — treat as success
       if (joinError.code === '23505') {
+        invalidateCachedRoom(nanoid);
         res.json({
           success: true,
           data: {
@@ -742,6 +822,7 @@ router.post('/:nanoid/join', optionalAuth, async (req, res, next) => {
       return;
     }
 
+    invalidateCachedRoom(nanoid);
     // Record college leaderboard activity for joining a college room
     if (room.room_type === 'college') {
       try {
@@ -811,6 +892,15 @@ router.post('/:nanoid/leave', optionalAuth, async (req, res, next) => {
       return;
     }
 
+    // Prevent the owner from leaving their own room — it would make the room unmanageable
+    if (membership?.role === 'owner') {
+      res.status(403).json({
+        success: false,
+        error: { code: 'OWNER_CANNOT_LEAVE', message: 'Room owner cannot leave. Transfer ownership or close the room instead.' },
+      });
+      return;
+    }
+
     const { error } = await supabase
       .from('room_members')
       .delete()
@@ -826,6 +916,7 @@ router.post('/:nanoid/leave', optionalAuth, async (req, res, next) => {
       return;
     }
 
+    invalidateCachedRoom(nanoid);
     res.json({ success: true, data: { message: 'Left room' } });
   } catch (err) {
     next(err);
@@ -871,6 +962,7 @@ router.patch('/:nanoid/members/:userId', requireAuth, async (req, res, next) => 
       return;
     }
 
+    invalidateCachedRoom(nanoid);
     res.json({ success: true, data: { message: 'Role updated' } });
   } catch (err: unknown) {
     const e = err as { statusCode?: number; code?: string; message?: string };
@@ -920,6 +1012,7 @@ router.delete('/:nanoid/members/:userId', requireAuth, async (req, res, next) =>
       return;
     }
 
+    invalidateCachedRoom(nanoid);
     res.json({ success: true, data: { message: 'Member banned' } });
   } catch (err: unknown) {
     const e = err as { statusCode?: number; code?: string; message?: string };
@@ -945,7 +1038,7 @@ router.post('/:nanoid/invites', requireAuth, async (req, res, next) => {
 
     const { expires_in_days, max_uses } = req.body ?? {};
 
-    const inviteCode = generateNanoid(8);
+    const inviteCode = generateNanoid(16);
     const expiresAt = new Date();
     expiresAt.setDate(expiresAt.getDate() + (typeof expires_in_days === 'number' ? expires_in_days : 7));
 
@@ -1031,15 +1124,8 @@ router.get('/invites/:code', optionalAuth, async (req, res, next) => {
       return;
     }
 
-    // Increment use_count
-    const { error: updateError } = await supabase
-      .from('room_invites')
-      .update({ use_count: invite.use_count + 1 })
-      .eq('id', invite.id);
-
-    if (updateError) {
-      logger.error('Failed to increment invite use_count', { error: updateError.message, invite_id: invite.id });
-    }
+    // BUG-024 fix: GET endpoints must be idempotent — do NOT increment use_count.
+    // The use_count is only incremented in POST /join where the invite is actually consumed.
 
     const roomsData = invite.rooms as { title: string; nanoid: string } | undefined;
 
@@ -1163,8 +1249,26 @@ router.post('/:nanoid/locks', requireAuth, async (req, res, next) => {
       return;
     }
 
-    // Default to the owner's user_id if not specified
-    const targetUserId = user_id ?? room.owner_id;
+    // Default to the owner's user_id if not specified.
+    // If a user_id is supplied and differs from owner, verify it belongs to a room member.
+    let targetUserId = room.owner_id;
+    if (user_id && typeof user_id === 'string' && user_id !== room.owner_id) {
+      const { data: targetMember } = await supabase
+        .from('room_members')
+        .select('id')
+        .eq('room_id', room.id)
+        .eq('user_id', user_id)
+        .maybeSingle();
+
+      if (!targetMember) {
+        res.status(400).json({
+          success: false,
+          error: { code: 'VALIDATION', message: 'user_id must be a member of this room' },
+        });
+        return;
+      }
+      targetUserId = user_id;
+    }
 
     const { data: lock, error } = await supabase
       .from('line_locks')

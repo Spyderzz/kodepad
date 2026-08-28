@@ -4,6 +4,7 @@
  * Messages are broadcast to all room members and persisted to Supabase.
  * Emoji reactions can be toggled on/off.
  */
+import crypto from 'node:crypto';
 import type { WebSocket } from 'ws';
 import { supabase } from '../services/supabase.js';
 import { logger } from '../lib/logger.js';
@@ -34,41 +35,97 @@ type ChatEvent = ChatMessage | ChatReaction;
 
 // ─── Room Connection Tracking ───────────────────────────────────
 
+interface ChatClient {
+  ws: WebSocket;
+  userId: string | null;
+  username: string;
+  avatarUrl: string;
+}
+
 interface RoomClients {
-  [roomId: string]: Set<{
-    ws: WebSocket;
-    userId: string | null;
-    username: string;
-    avatarUrl: string;
-  }>;
+  [roomId: string]: Set<ChatClient>;
 }
 
 const roomClients: RoomClients = {};
+// BUG-020 fix: O(1) mapping from WebSocket to its room and client object
+const wsToClient = new Map<WebSocket, { roomId: string; client: ChatClient }>();
 
 // ─── Constants ──────────────────────────────────────────────────
 
 const MAX_MESSAGE_LENGTH = 2000;
 const QUICK_REACTIONS = ['👍', '❤️', '😂', '🎉', '🔥', '🚀', '👏', '😢'];
 
-// ─── Message Persistence ────────────────────────────────────────
+// ─── Message Persistence (Micro-Batched) ────────────────────────
 
-async function saveMessage(roomId: string, userId: string | null, content: string) {
-  const { data, error } = await supabase
-    .from('messages')
-    .insert({
-      room_id: roomId,
-      user_id: userId,
-      content: content.slice(0, MAX_MESSAGE_LENGTH),
-    })
-    .select()
-    .single();
+interface QueuedMessage {
+  id: string;
+  roomId: string;
+  userId: string | null;
+  content: string;
+  createdAt: string;
+}
 
-  if (error) {
-    logger.error('Failed to save chat message', { error: error.message, room_id: roomId });
-    return null;
+const messageQueue: QueuedMessage[] = [];
+let isFlushingMessages = false;
+let flushTimer: NodeJS.Timeout | null = null;
+
+export function queueMessageSave(
+  id: string,
+  roomId: string,
+  userId: string | null,
+  content: string,
+  createdAt: string,
+): void {
+  messageQueue.push({ id, roomId, userId, content, createdAt });
+  scheduleMessageFlush();
+}
+
+function scheduleMessageFlush(): void {
+  if (messageQueue.length === 0) return;
+  flushTimer = setTimeout(async () => {
+    flushTimer = null;
+    await flushMessageQueue();
+  }, 100); // 100ms micro-batch window
+}
+
+export async function flushMessageQueue(): Promise<void> {
+  if (flushTimer) {
+    clearTimeout(flushTimer);
+    flushTimer = null;
   }
+  if (isFlushingMessages || messageQueue.length === 0) return;
 
-  return data;
+  isFlushingMessages = true;
+  try {
+    while (messageQueue.length > 0) {
+      const batch = messageQueue.splice(0, 50); // Flush up to 50 messages per SQL insert
+      if (batch.length === 0) break;
+
+      try {
+        const rows = batch.map((m) => ({
+          id: m.id,
+          room_id: m.roomId,
+          user_id: m.userId,
+          content: m.content.slice(0, MAX_MESSAGE_LENGTH),
+          created_at: m.createdAt,
+        }));
+        const { error } = await supabase.from('messages').insert(rows);
+        if (error) {
+          logger.error('Failed to batch save chat messages — re-queuing', { error: error.message, count: batch.length });
+          // BUG-031 fix: re-queue failed messages so they aren't permanently lost
+          messageQueue.push(...batch);
+        }
+      } catch (err) {
+        logger.error('Chat batch insert threw — re-queuing', { error: (err as Error).message });
+        messageQueue.push(...batch);
+      }
+    }
+  } finally {
+    isFlushingMessages = false;
+    if (messageQueue.length > 0) {
+      scheduleMessageFlush();
+    }
+  }
 }
 
 async function saveReaction(messageId: string, userId: string, emoji: string): Promise<boolean> {
@@ -82,94 +139,103 @@ async function saveReaction(messageId: string, userId: string, emoji: string): P
     .maybeSingle();
 
   if (existing) {
-    const { error } = await supabase
-      .from('message_reactions')
-      .delete()
-      .eq('id', existing.id);
-
-    if (error) {
-      logger.error('Failed to remove reaction', { error: error.message });
-      return false;
-    }
-    return false; // removed
-  } else {
-    const { error } = await supabase
-      .from('message_reactions')
-      .insert({ message_id: messageId, user_id: userId, emoji });
-
-    if (error) {
-      logger.error('Failed to add reaction', { error: error.message });
-      return false;
-    }
-    return true; // added
+    await supabase.from('message_reactions').delete().eq('id', existing.id);
+    return false; // Removed
   }
+
+  await supabase.from('message_reactions').insert({
+    message_id: messageId,
+    user_id: userId,
+    emoji,
+  });
+  return true; // Added
 }
 
-// ─── WebSocket Message Handling ────────────────────────────────
+// ─── Incoming Message Handlers ──────────────────────────────────
 
 export function handleChatEvent(
   ws: WebSocket,
-  parsed: ChatEvent,
+  event: ChatEvent | string,
   roomId: string,
   userId: string | null,
   username: string,
   avatarUrl: string,
 ): void {
-  switch (parsed.type) {
-    case 'chat:message':
-      handleChatMessage(ws, parsed, roomId, userId, username, avatarUrl);
-      break;
-    case 'chat:reaction':
-      handleChatReaction(ws, parsed, userId);
-      break;
-    default:
-      // Unknown event type — ignore
-      break;
+  try {
+    const msg = (typeof event === 'string' ? JSON.parse(event) : event) as ChatEvent;
+
+    switch (msg.type) {
+      case 'chat:message':
+        handleChatMessage(ws, msg, roomId, userId, username, avatarUrl);
+        break;
+      case 'chat:reaction':
+        handleChatReaction(ws, msg, userId);
+        break;
+      default:
+        logger.warn('Unknown chat message type', { type: (msg as { type?: string }).type });
+    }
+  } catch (err) {
+    logger.error('Failed to parse chat message', { error: (err as Error).message });
   }
 }
 
-async function handleChatMessage(
+export function handleChatMessage(
   ws: WebSocket,
   msg: ChatMessage,
   roomId: string,
   userId: string | null,
   username: string,
   avatarUrl: string,
-) {
-  const content = msg.payload.content?.trim();
+): void {
+  let content = msg.payload.content?.trim();
   if (!content || content.length > MAX_MESSAGE_LENGTH) return;
 
-  // Persist to Supabase
-  const saved = await saveMessage(roomId, userId, content);
-  if (!saved) return;
+  // BUG-048 fix: strip HTML tags to prevent stored XSS
+  content = content.replace(/<[^>]*>/g, '');
+  if (!content) return;
 
-  // Broadcast to all room clients
   const clients = roomClients[roomId];
   if (!clients) return;
+
+  // 1. Generate optimistic message ID & timestamp for instant delivery
+  const optimisticId = crypto.randomUUID();
+  const createdAt = new Date().toISOString();
 
   const broadcast = JSON.stringify({
     type: 'chat:message',
     payload: {
-      id: saved.id,
+      id: optimisticId,
       roomId,
-      content: saved.content,
+      content,
       userId,
       username,
       avatarUrl,
-      createdAt: saved.created_at,
+      createdAt,
     },
   });
 
+  // 2. Broadcast immediately to all connected sockets
   for (const client of clients) {
-    if (client.ws.readyState === ws.OPEN) {
+    if (client.ws.readyState === 1 /* OPEN */) {
       try {
         client.ws.send(broadcast);
       } catch {
-        // Ignore send errors
+        // Socket error handled by close listener
       }
     }
   }
+
+  // 3. Queue non-blocking database insert — but only for authenticated users.
+  // BUG-015 fix: anonymous messages (userId=null) cause orphaned rows that the
+  // messages GET endpoint excludes via inner join, making them invisible.
+  if (userId) {
+    queueMessageSave(optimisticId, roomId, userId, content, createdAt);
+  }
 }
+
+// BUG-047 fix: per-user rate limiting for reactions (max 5 per second)
+const reactionRateLimits = new Map<string, number[]>();
+const REACTION_RATE_LIMIT = 5; // max reactions per second per user
 
 async function handleChatReaction(
   ws: WebSocket,
@@ -181,6 +247,14 @@ async function handleChatReaction(
   const { messageId, emoji } = msg.payload;
 
   if (!QUICK_REACTIONS.includes(emoji)) return;
+
+  // Rate-limit reaction events per user
+  const now = Date.now();
+  const timestamps = reactionRateLimits.get(userId) ?? [];
+  const recent = timestamps.filter((t) => now - t < 1000);
+  if (recent.length >= REACTION_RATE_LIMIT) return; // Silently drop excess
+  recent.push(now);
+  reactionRateLimits.set(userId, recent);
 
   const added = await saveReaction(messageId, userId, emoji);
 
@@ -195,21 +269,19 @@ async function handleChatReaction(
     },
   });
 
-  // We need the roomId — reactions don't carry it, so find from the ws metadata
-  for (const [roomId, clients] of Object.entries(roomClients)) {
-    for (const client of clients) {
-      if (client.ws === ws) {
-        // Found the room — broadcast to all clients in this room
-        for (const c of clients) {
-          if (c.ws.readyState === ws.OPEN) {
-            try {
-              c.ws.send(broadcast);
-            } catch {
-              // Ignore
-            }
-          }
+  // BUG-020 fix: use O(1) wsToClient lookup instead of iterating all rooms
+  const clientInfo = wsToClient.get(ws);
+  if (!clientInfo) return;
+
+  const clients = roomClients[clientInfo.roomId];
+  if (clients) {
+    for (const c of clients) {
+      if (c.ws.readyState === ws.OPEN) {
+        try {
+          c.ws.send(broadcast);
+        } catch {
+          // Ignore
         }
-        return;
       }
     }
   }
@@ -228,23 +300,27 @@ export function registerChatClient(
     roomClients[roomId] = new Set();
   }
 
-  roomClients[roomId].add({ ws, userId, username, avatarUrl });
+  const client: ChatClient = { ws, userId, username, avatarUrl };
+  roomClients[roomId].add(client);
+  wsToClient.set(ws, { roomId, client });
 
   logger.debug('Chat client registered', { roomId, username, total: roomClients[roomId].size });
 }
 
 export function unregisterChatClient(ws: WebSocket): void {
-  for (const [roomId, clients] of Object.entries(roomClients)) {
-    for (const client of clients) {
-      if (client.ws === ws) {
-        clients.delete(client);
-        logger.debug('Chat client unregistered', { roomId, remaining: clients.size });
-        if (clients.size === 0) {
-          delete roomClients[roomId];
-        }
-        return;
+  // BUG-020 fix: O(1) client lookup and unregistration
+  const clientInfo = wsToClient.get(ws);
+  if (clientInfo) {
+    const { roomId, client } = clientInfo;
+    const clients = roomClients[roomId];
+    if (clients) {
+      clients.delete(client);
+      logger.debug('Chat client unregistered', { roomId, remaining: clients.size });
+      if (clients.size === 0) {
+        delete roomClients[roomId];
       }
     }
+    wsToClient.delete(ws);
   }
 }
 
@@ -275,7 +351,18 @@ export async function getMessageHistory(
     return [];
   }
 
-  return (data ?? []).reverse(); // Return in chronological order
+  return (data ?? []).reverse().map((m: Record<string, unknown>) => ({
+    id: m.id,
+    room_id: m.room_id,
+    content: m.content,
+    created_at: m.created_at,
+    user_id: m.user_id,
+    username: (m.users as Record<string, unknown> ?? {}).display_name
+      ?? (m.users as Record<string, unknown> ?? {}).username
+      ?? 'User',
+    avatar_url: (m.users as Record<string, unknown> ?? {}).avatar_url ?? '',
+    reactions: m.message_reactions ?? [],
+  }));
 }
 
 export { QUICK_REACTIONS };

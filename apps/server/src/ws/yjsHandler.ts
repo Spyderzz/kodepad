@@ -32,12 +32,16 @@ export function delayedDocName(roomNanoid: string): string {
 }
 
 import { supabase } from '../services/supabase.js';
-import { verifyToken } from '../services/clerk.js';
 import { logger } from '../lib/logger.js';
 import { SpectatorDelay } from './spectatorDelay.js';
 import { setRoomState, deleteRoomState } from './roomState.js';
 import type { RoomInfo } from './roomState.js';
 import { initRecording, recordUpdate, flushRecordingBuffer, finalizeRecording } from '../services/recording.js';
+import {
+  getOrLoadCachedRoomAccess,
+  getOrLoadCachedRoomMeta,
+} from '../lib/cache.js';
+import { resolveAuth } from './auth.js';
 
 // ─── Types ──────────────────────────────────────────────────────
 
@@ -52,14 +56,16 @@ interface UserInfo {
 
 // ─── Room State ─────────────────────────────────────────────────
 
-const roomStates = new Map<string, {
+export interface RoomStateEntry {
   info: RoomInfo;
   yDoc: Y.Doc;
   spectatorDelay: SpectatorDelay | null;
-  snapshotInterval: ReturnType<typeof setInterval> | null;
-  flushInterval: ReturnType<typeof setInterval> | null;
   lastActive: number;
-}>();
+  isDirty: boolean;
+  recordingDirty: boolean;
+}
+
+const roomStates = new Map<string, RoomStateEntry>();
 
 const COLOR_PALETTE = [
   '#7c3aed', '#2563eb', '#059669', '#d97706',
@@ -93,66 +99,87 @@ async function validateRoomAccess(
   token?: string,
 ): Promise<{ room: RoomInfo; user: UserInfo } | { error: string; code: number }> {
   try {
-    // Fetch room
-    const { data: room, error: roomError } = await supabase
-      .from('rooms')
-      .select('id, owner_id, spectator_delay, is_live, closed_at')
-      .eq('nanoid', roomNanoid)
-      .maybeSingle();
+    // Check in-memory active room state first before cache or DB query
+    const activeRoom = roomStates.get(roomNanoid);
+    const roomPromise = activeRoom
+      ? Promise.resolve({
+          id: activeRoom.info.id,
+          ownerId: activeRoom.info.owner_id,
+          spectatorDelay: activeRoom.info.spectator_delay,
+          isLive: true,
+          closedAt: null,
+        })
+      : getOrLoadCachedRoomMeta(roomNanoid, async () => {
+          const { data, error } = await supabase
+            .from('rooms')
+            .select('id, owner_id, spectator_delay, is_live, closed_at')
+            .eq('nanoid', roomNanoid)
+            .maybeSingle();
 
-    if (roomError || !room) {
+          if (error || !data) return undefined;
+          return {
+            id: data.id,
+            ownerId: data.owner_id,
+            spectatorDelay: data.spectator_delay,
+            isLive: data.is_live,
+            closedAt: data.closed_at,
+          };
+        });
+
+    const [room, authUser] = await Promise.all([
+      roomPromise,
+      resolveAuth(token),
+    ]);
+
+    if (!room) {
       return { error: 'Room not found', code: 4004 };
     }
 
-    if (!room.is_live || room.closed_at) {
+    if (!room.isLive || room.closedAt) {
       return { error: 'Room is closed', code: 4003 };
     }
 
-    // Resolve user
-    let dbUserId: string | null = null;
     let isOwner = false;
     let isSpectator = true;
-    let username = 'Anonymous';
-    let avatarUrl = '';
 
-    if (token) {
-      const payload = await verifyToken(token);
-      if (payload && payload.sub) {
-        const { data: userData } = await supabase
-          .from('users')
-          .select('id, username, display_name, avatar_url')
-          .eq('clerk_id', payload.sub)
-          .single();
-
-        if (userData) {
-          dbUserId = userData.id;
-          username = userData.display_name ?? userData.username ?? 'User';
-          avatarUrl = userData.avatar_url ?? '';
-
-          // Get role in this room
-          const { data: member } = await supabase
+    if (authUser.userId) {
+      if (authUser.userId === room.ownerId) {
+        isOwner = true;
+        isSpectator = false;
+      } else {
+        const access = await getOrLoadCachedRoomAccess(roomNanoid, authUser.userId, async () => {
+          const { data, error } = await supabase
             .from('room_members')
             .select('role')
             .eq('room_id', room.id)
-            .eq('user_id', dbUserId)
+            .eq('user_id', authUser.userId)
             .maybeSingle();
 
-          if (member) {
-            if (member.role === 'banned') {
-              return { error: 'You are banned from this room', code: 4003 };
-            }
-            isOwner = member.role === 'owner';
-            isSpectator = member.role === 'spectator';
-          }
+          // A database error is not an authorization result, so do not cache it.
+          if (error) return undefined;
+          return { role: data?.role ?? null };
+        });
+
+        if (access?.role === 'banned') {
+          return { error: 'You are banned from this room', code: 4003 };
         }
+        isOwner = access?.role === 'owner';
+        isSpectator = access?.role !== 'collaborator' && access?.role !== 'owner';
       }
     }
 
-    const color = isSpectator ? SPECTATOR_COLOR : getUserColor(dbUserId ?? roomNanoid);
+    const color = isSpectator ? SPECTATOR_COLOR : getUserColor(authUser.userId ?? roomNanoid);
 
     return {
-      room: { id: room.id, owner_id: room.owner_id, spectator_delay: room.spectator_delay },
-      user: { dbUserId, isOwner, isSpectator, username, color, avatarUrl },
+      room: { id: room.id, owner_id: room.ownerId, spectator_delay: room.spectatorDelay },
+      user: {
+        dbUserId: authUser.userId,
+        isOwner,
+        isSpectator,
+        username: authUser.username,
+        color,
+        avatarUrl: authUser.avatarUrl,
+      },
     };
   } catch (err) {
     logger.error('Room access validation error', { error: (err as Error).message });
@@ -160,26 +187,9 @@ async function validateRoomAccess(
   }
 }
 
-/**
- * Get or create the Yjs document state for a room.
- *
- * Concurrent first-connections are coalesced onto one init promise: the awaited
- * snapshot restore below would otherwise let two connections each build their
- * own snapshot interval and recording buffer for the same room.
- */
-const roomInitPromises = new Map<string, Promise<Y.Doc>>();
+// ─── Document Lifecycle ────────────────────────────────────────
 
-/**
- * How often buffered recording updates are turned into a Spaces segment.
- *
- * Every tick with any traffic is one S3 PUT plus one `recording_segments` row,
- * so the interval sets the floor on storage cost for an active room: at 5s that
- * was 720 objects an hour per room, almost all of them a few kilobytes. Updates
- * wait in Redis in the meantime, and both room teardown and process shutdown
- * flush before dropping the doc, so a longer interval costs replay granularity
- * (a scrub resolves to the nearest segment) rather than recorded data.
- */
-const RECORDING_FLUSH_MS = 45_000;
+const roomInitPromises = new Map<string, Promise<Y.Doc>>();
 
 async function getOrCreateRoomDoc(roomNanoid: string, roomInfo: RoomInfo): Promise<Y.Doc> {
   const existing = roomStates.get(roomNanoid);
@@ -257,18 +267,21 @@ async function initRoomDoc(roomNanoid: string, roomInfo: RoomInfo): Promise<Y.Do
     });
   }
 
-  // Periodic snapshot to Supabase (every 60s)
-  const snapshotInterval = setInterval(() => {
-    persistSnapshot(roomInfo.id, yDoc).catch((err) => {
-      logger.warn('Failed to persist Yjs snapshot', {
-        error: (err as Error).message,
-        room_id: roomInfo.id,
-      });
-    });
-  }, 60_000);
+  const state: RoomStateEntry = {
+    info: roomInfo,
+    yDoc: yDoc as Y.Doc,
+    spectatorDelay,
+    lastActive: Date.now(),
+    isDirty: false,
+    recordingDirty: false,
+  };
 
   // Subscribe to updates to feed the spectator delay buffer AND recording
   yDoc.on('update', (update: Uint8Array, origin: YjsUpdateOrigin) => {
+    state.isDirty = true;
+    state.recordingDirty = true;
+    state.lastActive = Date.now();
+
     if (spectatorDelay) {
       spectatorDelay.addUpdate(update);
     }
@@ -278,32 +291,59 @@ async function initRoomDoc(roomNanoid: string, roomInfo: RoomInfo): Promise<Y.Do
     });
   });
 
-  const state = {
-    info: roomInfo,
-    yDoc: yDoc as Y.Doc,
-    spectatorDelay,
-    snapshotInterval,
-    flushInterval: null as ReturnType<typeof setInterval> | null,
-    lastActive: Date.now(),
-  };
   roomStates.set(roomNanoid, state);
   setRoomState(roomNanoid, { info: roomInfo, yDoc });
 
-  // Initialize recording (starts Redis buffer, sets up flush interval)
+  // Initialize recording (starts Redis buffer)
   await initRecording(roomInfo.id, roomNanoid);
-  state.flushInterval = setInterval(() => {
-    // A rejected flush leaves the batch staged in Redis for the next tick, but
-    // an uncaught rejection here would take the process down with it.
-    flushRecordingBuffer(roomInfo.id).catch((err) => {
-      logger.warn('Failed to flush recording buffer', {
-        error: (err as Error).message,
-        room_id: roomInfo.id,
-      });
-    });
-  }, RECORDING_FLUSH_MS);
 
   logger.info('Created new Yjs room doc', { room: roomNanoid });
   return yDoc;
+}
+
+// ─── Master Staggered Snapshot & Recording Sweeper ─────────────
+// Instead of 400 intervals, run 1 master tick every 10 seconds.
+// It processes a small batch of rooms and yields via setImmediate.
+
+let masterWorkerInterval: NodeJS.Timeout | null = null;
+
+export function startMasterWorker(): void {
+  if (masterWorkerInterval) return;
+
+  masterWorkerInterval = setInterval(async () => {
+    const rooms = Array.from(roomStates.entries());
+
+    for (const [nanoid, state] of rooms) {
+      // 1. Snapshot if dirty and room has been active
+      if (state.isDirty) {
+        state.isDirty = false;
+        // Yield to event loop before synchronous encoding
+        await new Promise((resolve) => setImmediate(resolve));
+        try {
+          await persistSnapshot(state.info.id, state.yDoc);
+        } catch (err) {
+          state.isDirty = true; // Retry on next cycle
+          logger.warn('Snapshot persist failed', { room: nanoid, error: (err as Error).message });
+        }
+      }
+
+      // 2. Recording flush if updates received
+      if (state.recordingDirty) {
+        state.recordingDirty = false;
+        flushRecordingBuffer(state.info.id).catch((err) => {
+          state.recordingDirty = true;
+          logger.warn('Recording flush failed', { room: nanoid, error: (err as Error).message });
+        });
+      }
+    }
+  }, 10_000); // Check batch every 10 seconds (staggered & non-blocking)
+}
+
+export function stopMasterWorker(): void {
+  if (masterWorkerInterval) {
+    clearInterval(masterWorkerInterval);
+    masterWorkerInterval = null;
+  }
 }
 
 /**
@@ -386,13 +426,6 @@ export async function cleanupRoom(roomNanoid: string): Promise<void> {
   const state = roomStates.get(roomNanoid);
   if (!state) return;
 
-  if (state.snapshotInterval) {
-    clearInterval(state.snapshotInterval);
-  }
-  if (state.flushInterval) {
-    clearInterval(state.flushInterval);
-  }
-
   // Finalize recording (flushes buffer and cleans up)
   await finalizeRecording(state.info.id);
 
@@ -419,48 +452,42 @@ export async function cleanupRoom(roomNanoid: string): Promise<void> {
 
 // ─── Shutdown flush ────────────────────────────────────────────
 
+async function runWithConcurrency<T>(tasks: (() => Promise<T>)[], concurrency: number): Promise<void> {
+  const results: Promise<T>[] = [];
+  const executing = new Set<Promise<T>>();
+
+  for (const task of tasks) {
+    const p = task().finally(() => executing.delete(p));
+    results.push(p);
+    executing.add(p);
+    if (executing.size >= concurrency) {
+      await Promise.race(executing);
+    }
+  }
+  await Promise.allSettled(results);
+}
+
 /**
- * Persist every live room, for use on the way out of the process.
- *
- * A deploy sends SIGTERM whenever it likes, which is on average thirty seconds
- * into a sixty-second snapshot cycle — so without this, every restart silently
- * discarded up to a minute of everyone's edits, and the room came back showing
- * older code than the people in it had just written.
- *
- * Rooms are independent, so they are written concurrently: a shutdown has a
- * deadline, and doing this serially would spend it on latency. Intervals are
- * cleared first so a tick cannot fire mid-flush, and `allSettled` keeps one
- * unreachable room from abandoning the rest.
+ * Persist every live room with bounded concurrency during graceful shutdown.
  */
 export async function flushAllRooms(): Promise<void> {
   const rooms = [...roomStates.values()];
   if (rooms.length === 0) return;
 
-  for (const state of rooms) {
-    if (state.snapshotInterval) clearInterval(state.snapshotInterval);
-    if (state.flushInterval) clearInterval(state.flushInterval);
-    state.snapshotInterval = null;
-    state.flushInterval = null;
-  }
+  logger.info(`Starting graceful shutdown flush for ${rooms.length} rooms...`);
 
-  const results = await Promise.allSettled(rooms.map(async (state) => {
-    // Recorded updates sit in a Redis list until a flush turns them into a
-    // segment, so they are written before the snapshot.
-    await flushRecordingBuffer(state.info.id);
-    await persistSnapshot(state.info.id, state.yDoc);
-  }));
+  // Stop master worker tick during shutdown
+  stopMasterWorker();
 
-  const failures = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
-  for (const failure of failures) {
-    logger.error('Failed to flush room during shutdown', {
-      error: failure.reason instanceof Error ? failure.reason.message : String(failure.reason),
-    });
-  }
+  // 1. Pass 1: Persist all YDoc code states first (CRITICAL priority)
+  const snapshotTasks = rooms.map((state) => () => persistSnapshot(state.info.id, state.yDoc));
+  await runWithConcurrency(snapshotTasks, 20);
 
-  logger.info('Flushed live rooms before shutdown', {
-    rooms: rooms.length,
-    failed: failures.length,
-  });
+  // 2. Pass 2: Flush recording buffers to Spaces (Secondary priority)
+  const recordingTasks = rooms.map((state) => () => flushRecordingBuffer(state.info.id));
+  await runWithConcurrency(recordingTasks, 10);
+
+  logger.info('Completed shutdown flush for all rooms');
 }
 
 // ─── Idle room cleanup ─────────────────────────────────────────

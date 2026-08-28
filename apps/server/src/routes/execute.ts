@@ -98,7 +98,8 @@ router.post(
   '/',
   optionalAuth,
   rateLimit({ bucket: 'execute', max_requests: config.judge0.rate_limit_per_min }),
-  async (req: Request, res: Response) => {
+  async (req: Request, res: Response, next) => {
+    try {
     const { language, code, stdin, room_nanoid } = req.body as {
       language?: string;
       code?: string;
@@ -165,6 +166,9 @@ router.post(
       success: true,
       data: result,
     });
+    } catch (err) {
+      next(err);
+    }
   },
 );
 
@@ -175,7 +179,8 @@ router.post(
  * only reached by a client that chose to poll — it reports status and output and
  * does not log, since POST owns the `execution_logs` row for the run.
  */
-router.get('/:token', optionalAuth, async (req: Request, res: Response) => {
+router.get('/:token', optionalAuth, async (req: Request, res: Response, next) => {
+  try {
   const { token } = req.params;
 
   if (!token || typeof token !== 'string') {
@@ -204,6 +209,9 @@ router.get('/:token', optionalAuth, async (req: Request, res: Response) => {
     success: true,
     data: result,
   });
+  } catch (err) {
+    next(err);
+  }
 });
 
 export default router;

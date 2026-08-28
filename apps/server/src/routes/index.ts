@@ -15,8 +15,9 @@ import profilesRoutes from './profiles.js';
 import reportsRoutes from './reports.js';
 import showcasesRoutes from './showcases.js';
 import challengeRoutes from './challenge.js';
-import { checkDbConnection } from '../services/supabase.js';
+import { checkDbConnection, hasReadReplica } from '../services/supabase.js';
 import { checkRedisConnection } from '../services/redis.js';
+import { checkPooledDbConnection } from '../services/pgPool.js';
 
 const router = Router();
 
@@ -45,21 +46,32 @@ router.use('/', showcasesRoutes);
 // Health check with dependency status
 router.get('/health', async (_req, res) => {
   const start = Date.now();
-  const [dbOk, redisOk] = await Promise.all([
+  const [dbOk, redisOk, poolOk] = await Promise.all([
     checkDbConnection(),
     checkRedisConnection(),
+    // `null` when no direct-SQL endpoint is configured, which is not a fault.
+    checkPooledDbConnection(),
   ]);
+
+  // A configured pooler that cannot be reached is a real degradation — the surfaces
+  // that need SQL are down — but an absent one must never report as such, or turning
+  // the feature off would pin every deployment at 'degraded'.
+  const healthy = dbOk && redisOk && poolOk !== false;
 
   res.json({
     success: true,
     data: {
-      status: dbOk && redisOk ? 'ok' : 'degraded',
+      status: healthy ? 'ok' : 'degraded',
       uptime: process.uptime(),
       timestamp: new Date().toISOString(),
       latency_ms: Date.now() - start,
       dependencies: {
         supabase: dbOk ? 'ok' : 'unhealthy',
         redis: redisOk ? 'ok' : 'unhealthy',
+        // Reported by name so a probe can tell a healthy pooler apart from no pooler,
+        // and so a misconfigured read endpoint is visible without reading the env.
+        postgres_pool: poolOk === null ? 'not_configured' : poolOk ? 'ok' : 'unhealthy',
+        supabase_read: hasReadReplica ? 'replica' : 'primary',
       },
     },
   });

@@ -429,6 +429,84 @@ async function uploadRecordingSegment(
 const PLAYBACK_URL_TTL_SECONDS = 900;
 
 /**
+ * The window a public room's playback URLs are aligned to.
+ *
+ * A presigned URL normally carries the exact instant it was signed, so two viewers
+ * of the same recording are handed two different URLs for the same bytes. A CDN keys
+ * its cache on the whole URL, query string included, which makes every request a
+ * miss and every miss an origin GET — putting an edge in front of Spaces would have
+ * changed nothing. Rounding the signing time down to a fixed window makes the URL a
+ * pure function of (key, window), so every viewer inside the window asks the edge for
+ * the same object and only the first one reaches Spaces.
+ *
+ * Set to the same 15 minutes a per-request URL was valid for, so the minimum usable
+ * life of a URL does not change; only its maximum does, to twice the window, because
+ * a URL minted at the end of a window still has to be good for a full scrub.
+ */
+const PLAYBACK_CACHE_WINDOW_SECONDS = PLAYBACK_URL_TTL_SECONDS;
+const CACHEABLE_URL_TTL_SECONDS = PLAYBACK_CACHE_WINDOW_SECONDS * 2;
+
+/** Warn once per process rather than once per segment of every timeline. */
+let warnedAboutCdnUrl = false;
+
+/**
+ * The configured CDN base, or null when there is none to use.
+ *
+ * A misconfigured value is not fatal: playback falls back to the Spaces origin, and
+ * the client falls back again to the `/api/v1/spaces/*` proxy, so the worst case is
+ * the cost profile this change set out to improve, not a broken timeline.
+ */
+function resolveCdnBase(): URL | null {
+  const raw = config.spaces.cdn_url;
+  if (!raw) return null;
+
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      throw new Error(`unsupported protocol ${parsed.protocol}`);
+    }
+    return parsed;
+  } catch (err) {
+    if (!warnedAboutCdnUrl) {
+      warnedAboutCdnUrl = true;
+      logger.warn('SPACES_CDN_URL is not a usable URL — serving public playback from the Spaces origin', {
+        error: (err as Error).message,
+        value: raw,
+      });
+    }
+    return null;
+  }
+}
+
+/**
+ * Point a signed Spaces URL at the CDN edge, keeping its path and signature.
+ *
+ * The signature covers the origin host, so this only works in front of an edge that
+ * forwards to the Space with the origin's own Host header — which is what a Spaces
+ * CDN endpoint, or a pull zone whose origin is the bucket, does. The query string
+ * has to survive too, or the object arrives unsigned and Spaces refuses it.
+ */
+function toEdgeUrl(signedUrl: string, base: URL): string {
+  try {
+    const origin = new URL(signedUrl);
+    const prefix = base.pathname === '/' ? '' : base.pathname.replace(/[/]+$/, '');
+    return `${base.origin}${prefix}${origin.pathname}${origin.search}`;
+  } catch {
+    // An unparseable signed URL is the signer's problem, not the edge's.
+    return signedUrl;
+  }
+}
+
+/** Per-call playback URL policy. */
+export interface PlaybackUrlOptions {
+  /**
+   * True when these segments are already readable by anyone who asks for the room —
+   * a public room. Only then may a URL be shared between viewers and held at an edge.
+   */
+  cacheable?: boolean;
+}
+
+/**
  * Attach a direct, short-lived download URL to each segment.
  *
  * Playback used to pull every segment through `GET /api/v1/spaces/*`, so one scrub
@@ -449,26 +527,54 @@ const PLAYBACK_URL_TTL_SECONDS = 900;
  *
  * A signing failure downgrades that one segment to `download_url: null` instead of
  * failing the whole timeline; the client falls back to the proxy for those.
+ *
+ * Segments of a public room are signed for a window rather than an instant and,
+ * where a CDN is configured, addressed at the edge. Everything a private room's
+ * viewer receives is unchanged: a URL nobody else holds, valid for fifteen minutes,
+ * pointing at the origin, and marked `no-store` so no shared cache keeps it.
  */
 export async function attachPlaybackUrls(
   segments: RecordingSegmentRow[],
+  options: PlaybackUrlOptions = {},
 ): Promise<PlaybackSegment[]> {
   if (segments.length === 0) return [];
 
-  const expiresAt = new Date(Date.now() + PLAYBACK_URL_TTL_SECONDS * 1000).toISOString();
+  const cacheable = options.cacheable === true;
+  const edge = cacheable ? resolveCdnBase() : null;
+
+  // Aligning to the window start rather than `now` is the whole mechanism: it is
+  // what makes two viewers' URLs identical. `expiresIn` is measured from the signing
+  // date, so it has to cover the window as well as a viewer's own scrub.
+  const windowMs = PLAYBACK_CACHE_WINDOW_SECONDS * 1000;
+  const signingDate = cacheable ? new Date(Math.floor(Date.now() / windowMs) * windowMs) : null;
+  const ttlSeconds = cacheable ? CACHEABLE_URL_TTL_SECONDS : PLAYBACK_URL_TTL_SECONDS;
+
+  const expiresAt = new Date(
+    (signingDate?.getTime() ?? Date.now()) + ttlSeconds * 1000,
+  ).toISOString();
+
+  // The response headers are part of what gets signed, so cache policy travels with
+  // the URL and cannot be stripped in transit. A public segment may be held for the
+  // length of one window: a URL is only ever handed out during its own window, so a
+  // copy cached on first fetch expires no later than the URL that fetched it.
+  const cacheControl = cacheable
+    ? `public, max-age=${PLAYBACK_CACHE_WINDOW_SECONDS}`
+    : 'private, no-store, max-age=0';
 
   return Promise.all(
     segments.map(async (segment) => {
       try {
-        const url = await getSignedUrl(
+        const signed = await getSignedUrl(
           s3,
           new GetObjectCommand({
             Bucket: config.spaces.bucket,
             Key: segment.spaces_object_key,
             ResponseContentEncoding: 'identity',
+            ResponseCacheControl: cacheControl,
           }),
-          { expiresIn: PLAYBACK_URL_TTL_SECONDS },
+          signingDate ? { expiresIn: ttlSeconds, signingDate } : { expiresIn: ttlSeconds },
         );
+        const url = edge ? toEdgeUrl(signed, edge) : signed;
         return { ...segment, download_url: url, url_expires_at: expiresAt };
       } catch (err) {
         logger.warn('Failed to sign recording segment URL', {

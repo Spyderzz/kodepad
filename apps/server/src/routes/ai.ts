@@ -207,14 +207,24 @@ router.post(
     const lang = language ?? 'javascript';
     const logId = ghostTextLogId(userId, roomNanoid);
 
-    const result = await streamCompletion(
-      { contextBefore, contextAfter, language: lang },
-      res,
-      userId,
-      logId,
-    );
+    // BUG-029 fix: wrap stream in try/catch so SSE errors are sent as events
+    try {
+      const result = await streamCompletion(
+        { contextBefore, contextAfter, language: lang },
+        res,
+        userId,
+        logId,
+      );
 
-    recordGhostText(logId, userId, roomNanoid, lang, contextBefore, result);
+      recordGhostText(logId, userId, roomNanoid, lang, contextBefore, result);
+    } catch (err) {
+      try {
+        res.write(`data: ${JSON.stringify({ error: 'Ghost text generation failed', done: true })}\n\n`);
+        res.end();
+      } catch {
+        // Response may have already been closed
+      }
+    }
   },
 );
 

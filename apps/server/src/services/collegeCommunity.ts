@@ -4,7 +4,7 @@
  * Leaderboard functions use Redis sorted sets for real-time scoring.
  * Event functions use Supabase for persistence.
  */
-import { supabase } from './supabase.js';
+import { supabase, supabaseRead } from './supabase.js';
 import { redis } from './redis.js';
 import { logger } from '../lib/logger.js';
 import type {
@@ -144,12 +144,18 @@ async function fetchBreakdowns(
   return out;
 }
 
-/** Fetch the display profile of every entrant in a single query. */
+/**
+ * Fetch the display profile of every entrant in a single query.
+ *
+ * Read-routed: the ranking itself comes from Redis, and this only puts names and
+ * avatars on it. A row the replica has not seen yet reads as a null username, which
+ * is the same thing this already returns for a user whose profile row is missing.
+ */
 async function fetchProfiles(userIds: string[]): Promise<Map<string, ProfileRow>> {
   const out = new Map<string, ProfileRow>();
   if (userIds.length === 0) return out;
 
-  const { data } = await supabase
+  const { data } = await supabaseRead
     .from('users')
     .select('id, username, display_name, avatar_url')
     .in('id', userIds);
@@ -233,7 +239,8 @@ export async function getUserRank(
     const breakdownKey = `${key}:breakdown:${userId}`;
     const breakdownRaw = await redis.hgetall(breakdownKey);
 
-    const { data: user } = await supabase
+    // Same display-only hydration as `fetchProfiles`, for a single entrant.
+    const { data: user } = await supabaseRead
       .from('users')
       .select('username, display_name, avatar_url')
       .eq('id', userId)

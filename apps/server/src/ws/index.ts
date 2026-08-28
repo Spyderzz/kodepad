@@ -9,42 +9,7 @@ import { handleYjsConnection } from './yjsHandler.js';
 import { handleShadowConnection } from './shadowHandler.js';
 import { handleChallengeConnection } from './challengeHandler.js';
 import { handleChatEvent, registerChatClient, unregisterChatClient } from './chatHandler.js';
-import { verifyToken } from '../services/clerk.js';
-import { supabase } from '../services/supabase.js';
-
-/**
- * Parse auth token from query parameters and return user info.
- */
-async function resolveAuth(token?: string) {
-  if (!token) {
-    return { userId: null, username: 'Spectator', avatarUrl: '' };
-  }
-
-  try {
-    const payload = await verifyToken(token);
-    if (!payload?.sub) {
-      return { userId: null, username: 'Anonymous', avatarUrl: '' };
-    }
-
-    const { data: user } = await supabase
-      .from('users')
-      .select('id, username, display_name, avatar_url')
-      .eq('clerk_id', payload.sub)
-      .single();
-
-    if (user) {
-      return {
-        userId: user.id,
-        username: user.display_name ?? user.username ?? 'User',
-        avatarUrl: user.avatar_url ?? '',
-      };
-    }
-  } catch {
-    // Token invalid — treat as anonymous
-  }
-
-  return { userId: null, username: 'Anonymous', avatarUrl: '' };
-}
+import { resolveAuth } from './auth.js';
 
 /**
  * Handle an incoming WebSocket upgrade.

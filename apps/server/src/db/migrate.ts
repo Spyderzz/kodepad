@@ -7,6 +7,7 @@
  *   npm run migrate -w @kodepad/server              # apply pending migrations
  *   npm run migrate -w @kodepad/server -- --dry-run # list them, change nothing
  *   npm run migrate -w @kodepad/server -- --baseline # record as applied, run none
+ *   npm run migrate -w @kodepad/server -- --allow-pooler # override the pooler guard
  *
  * Deliberately does not import `lib/config.js`: that module requires every
  * application secret at import time, and migrations run in deploy and CI
@@ -74,11 +75,57 @@ async function loadMigrations(): Promise<Migration[]> {
   );
 }
 
-export async function migrate(options: { dryRun?: boolean; baseline?: boolean } = {}): Promise<void> {
+/**
+ * Does this connection string look like a transaction-mode pooler?
+ *
+ * Migrations are the one thing in this codebase that must not run through one. Two
+ * mechanisms here break silently rather than loudly:
+ *
+ *   - `pg_advisory_lock` is scoped to a session. Under transaction pooling the lock
+ *     is taken on whichever server connection served that statement and released the
+ *     moment it is returned to the pool, so two deploys migrating at once would each
+ *     believe they hold it and would apply the same file twice.
+ *   - Each migration is a `BEGIN`, the file, a ledger `INSERT`, then `COMMIT` across
+ *     four round trips. A pooler is free to route those to different connections,
+ *     which turns "applied atomically or not at all" into "half-applied, unrecorded".
+ *
+ * Neither fails visibly, which is what makes a guard worth having. Supabase serves
+ * transaction mode on 6543 and session mode on 5432 of the same pooler host;
+ * PgBouncer's convention is 6432, and drivers that must disable prepared statements
+ * pass `pgbouncer=true`. None of these is authoritative — the pool mode lives in the
+ * pooler's own configuration — so this is a refusal that can be overridden, not a
+ * verdict.
+ */
+export function looksLikeTransactionPooler(uri: string): boolean {
+  try {
+    const parsed = new URL(uri);
+    if (parsed.port === '6543' || parsed.port === '6432') return true;
+    if (parsed.searchParams.get('pgbouncer') === 'true') return true;
+    return parsed.searchParams.get('pool_mode') === 'transaction';
+  } catch {
+    // Unparseable is `pg`'s problem to report, with its own error.
+    return false;
+  }
+}
+
+export async function migrate(
+  options: { dryRun?: boolean; baseline?: boolean; allowPooler?: boolean } = {},
+): Promise<void> {
   const connectionString = process.env.DATABASE_URL;
   if (!connectionString) {
     throw new Error(
       'DATABASE_URL is not set. Copy it from Supabase → Project Settings → Database → Connection string (URI).',
+    );
+  }
+
+  const allowPooler = options.allowPooler === true || process.env.MIGRATE_ALLOW_POOLER === '1';
+  if (!allowPooler && looksLikeTransactionPooler(connectionString)) {
+    throw new Error(
+      'DATABASE_URL looks like a transaction-mode pooler (port 6543/6432 or pgbouncer=true). '
+        + 'Advisory locking and per-file transactions do not hold there, so a concurrent deploy '
+        + 'could apply a migration twice or leave one half-applied. Use the direct or session-mode '
+        + 'connection string (Supabase: port 5432), or pass --allow-pooler / MIGRATE_ALLOW_POOLER=1 '
+        + 'if the endpoint really is session-pooled.',
     );
   }
 
@@ -172,7 +219,11 @@ const invokedDirectly = process.argv[1] !== undefined
 
 if (invokedDirectly) {
   const args = process.argv.slice(2);
-  migrate({ dryRun: args.includes('--dry-run'), baseline: args.includes('--baseline') }).then(
+  migrate({
+    dryRun: args.includes('--dry-run'),
+    baseline: args.includes('--baseline'),
+    allowPooler: args.includes('--allow-pooler'),
+  }).then(
     () => process.exit(0),
     (err: Error) => {
       console.error(`Migration failed: ${err.message}`);
