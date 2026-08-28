@@ -57,6 +57,15 @@ const mockRoom = {
   closed_at: null,
 };
 
+/**
+ * The room as the consolidated lookup reads it: the row itself plus the caller's
+ * own `room_members` row, embedded by the join that replaced the room / user /
+ * membership round trips each owner route used to make.
+ */
+function roomForCaller(role: string | null, userId: string = 'u1') {
+  return { ...mockRoom, room_members: role ? [{ role, user_id: userId }] : [] };
+}
+
 function makeDb(results: Array<unknown>) {
   let index = 0;
 
@@ -160,9 +169,7 @@ describe('Room System — HTTP Integration', () => {
 
     it('PATCH /api/v1/rooms/:nanoid — owner can update', async () => {
       makeDb([
-        { data: mockRoom, error: null },
-        { data: { id: 'u1' }, error: null },
-        { data: { role: 'owner' }, error: null },
+        { data: roomForCaller('owner'), error: null },
         { data: { ...mockRoom, title: 'Updated' }, error: null },
       ]);
 
@@ -177,9 +184,7 @@ describe('Room System — HTTP Integration', () => {
 
     it('DELETE /api/v1/rooms/:nanoid — soft-deletes', async () => {
       makeDb([
-        { data: mockRoom, error: null },
-        { data: { id: 'u1' }, error: null },
-        { data: { role: 'owner' }, error: null },
+        { data: roomForCaller('owner'), error: null },
         { data: null, error: null },
       ]);
 
@@ -211,9 +216,7 @@ describe('Room System — HTTP Integration', () => {
 
     it('POST :nanoid/join — rejects banned users', async () => {
       makeDb([
-        { data: mockRoom, error: null },
-        { data: { id: 'u_banned' }, error: null },
-        { data: { role: 'banned' }, error: null },
+        { data: roomForCaller('banned', 'u_banned'), error: null },
       ]);
 
       const res = await request(app)
@@ -226,8 +229,7 @@ describe('Room System — HTTP Integration', () => {
 
     it('POST :nanoid/leave — removes member', async () => {
       makeDb([
-        { data: { id: 'u1' }, error: null },
-        { data: mockRoom, error: null },
+        { data: roomForCaller('collaborator'), error: null },
         { data: null, error: null },
       ]);
 
@@ -243,9 +245,7 @@ describe('Room System — HTTP Integration', () => {
   describe('Role & Ban Management', () => {
     it('PATCH members/:userId — changes role', async () => {
       makeDb([
-        { data: mockRoom, error: null },
-        { data: { id: 'u1' }, error: null },
-        { data: { role: 'owner' }, error: null },
+        { data: roomForCaller('owner'), error: null },
         { data: null, error: null },
       ]);
 
@@ -260,9 +260,7 @@ describe('Room System — HTTP Integration', () => {
 
     it('DELETE members/:userId — bans member', async () => {
       makeDb([
-        { data: mockRoom, error: null },
-        { data: { id: 'u1' }, error: null },
-        { data: { role: 'owner' }, error: null },
+        { data: roomForCaller('owner'), error: null },
         { data: null, error: null },
       ]);
 
@@ -276,9 +274,7 @@ describe('Room System — HTTP Integration', () => {
 
     it('DELETE members/:userId — cannot ban owner', async () => {
       makeDb([
-        { data: mockRoom, error: null },
-        { data: { id: 'u1' }, error: null },
-        { data: { role: 'owner' }, error: null },
+        { data: roomForCaller('owner'), error: null },
       ]);
 
       const res = await request(app)
@@ -293,9 +289,7 @@ describe('Room System — HTTP Integration', () => {
   describe('Invites', () => {
     it('POST :nanoid/invites — creates invite link', async () => {
       makeDb([
-        { data: mockRoom, error: null },
-        { data: { id: 'u1' }, error: null },
-        { data: { role: 'owner' }, error: null },
+        { data: roomForCaller('owner'), error: null },
         { data: { id: 'inv1', room_id: 'r1', code: 'abc123', created_by: 'u1', expires_at: new Date(Date.now() + 86400000).toISOString(), max_uses: 5, use_count: 0, revoked: false, created_at: '2026-01-01T00:00:00.000Z' }, error: null },
       ]);
 
@@ -335,9 +329,7 @@ describe('Room System — HTTP Integration', () => {
 
     it('POST :nanoid/locks — creates lock', async () => {
       makeDb([
-        { data: mockRoom, error: null },
-        { data: { id: 'u1' }, error: null },
-        { data: { role: 'owner' }, error: null },
+        { data: roomForCaller('owner'), error: null },
         { data: [], error: null },
         { data: { id: 'lk1', room_id: 'r1', user_id: 'u2', start_line: 10, end_line: 20, lock_type: 'hard', created_at: '2026-01-01T00:00:00.000Z' }, error: null },
       ]);
@@ -353,9 +345,7 @@ describe('Room System — HTTP Integration', () => {
 
     it('POST :nanoid/locks — rejects overlapping lock', async () => {
       makeDb([
-        { data: mockRoom, error: null },
-        { data: { id: 'u1' }, error: null },
-        { data: { role: 'owner' }, error: null },
+        { data: roomForCaller('owner'), error: null },
         { data: [{ id: 'lk1', start_line: 10, end_line: 20 }], error: null },
       ]);
 
@@ -370,9 +360,7 @@ describe('Room System — HTTP Integration', () => {
 
     it('POST :nanoid/locks — asks the database for overlapping locks only', async () => {
       const chain = makeDb([
-        { data: mockRoom, error: null },
-        { data: { id: 'u1' }, error: null },
-        { data: { role: 'owner' }, error: null },
+        { data: roomForCaller('owner'), error: null },
         { data: [], error: null },
         { data: { id: 'lk1' }, error: null },
       ]);
@@ -391,9 +379,7 @@ describe('Room System — HTTP Integration', () => {
 
     it('DELETE :nanoid/locks/:lockId — removes lock', async () => {
       makeDb([
-        { data: mockRoom, error: null },
-        { data: { id: 'u1' }, error: null },
-        { data: { role: 'owner' }, error: null },
+        { data: roomForCaller('owner'), error: null },
         { data: null, error: null },
       ]);
 
@@ -441,9 +427,7 @@ describe('Room System — HTTP Integration', () => {
       });
 
       makeDb([
-        { data: mockRoom, error: null },
-        { data: { id: 'u_other' }, error: null },
-        { data: { role: 'spectator' }, error: null },
+        { data: roomForCaller('spectator', 'u_other'), error: null },
       ]);
 
       const res = await request(app)
@@ -454,5 +438,160 @@ describe('Room System — HTTP Integration', () => {
       expect(res.status).toBe(403);
       expect(res.body.error.code).toBe('FORBIDDEN');
     });
+  });
+});
+
+// ─── Query consolidation ──────────────────────────────────────
+/**
+ * Owner-only routes used to verify a request with three sequential queries: the
+ * room by nanoid, the caller's `users.id`, then their `room_members` row. Each
+ * waited on the one before it, and two of the three asked what a single join
+ * already answers. These pin the join, and pin that the paths which still need a
+ * second query are the ones that are being refused anyway.
+ */
+describe('Room System — verification queries', () => {
+  /** The tables touched, in order, by the request just made. */
+  function tablesRead(): string[] {
+    return mockSupabase.from.mock.calls.map((c) => String(c[0]));
+  }
+
+  it('verifies an owner with one query, then runs the action', async () => {
+    const chain = makeDb([
+      { data: roomForCaller('owner'), error: null },
+      { data: { ...mockRoom, title: 'Updated' }, error: null },
+    ]);
+
+    const res = await request(app)
+      .patch('/api/v1/rooms/abc123def456')
+      .set('Authorization', 'Bearer test_token')
+      .send({ title: 'Updated' });
+
+    expect(res.status).toBe(200);
+    // Was ['rooms', 'users', 'room_members', 'rooms'].
+    expect(tablesRead()).toEqual(['rooms', 'rooms']);
+    expect(chain.select).toHaveBeenCalledWith(
+      expect.stringContaining('room_members(role, user_id, users!inner(clerk_id))'),
+    );
+  });
+
+  it('narrows the embedded roster to the caller', async () => {
+    const chain = makeDb([
+      { data: roomForCaller('owner'), error: null },
+      { data: mockRoom, error: null },
+    ]);
+
+    await request(app)
+      .patch('/api/v1/rooms/abc123def456')
+      .set('Authorization', 'Bearer test_token')
+      .send({ title: 'Updated' });
+
+    // Without this the embed would carry every member of the room, and the role
+    // read off the front of it would be whoever joined first.
+    expect(chain.eq).toHaveBeenCalledWith('room_members.users.clerk_id', 'clerk_user1');
+    expect(chain.eq).toHaveBeenCalledWith('nanoid', 'abc123def456');
+  });
+
+  it('keeps the join out of the room it hands back', async () => {
+    makeDb([
+      { data: roomForCaller('owner'), error: null },
+      { data: null, error: null },
+    ]);
+
+    const res = await request(app)
+      .delete('/api/v1/rooms/abc123def456')
+      .set('Authorization', 'Bearer test_token');
+
+    expect(res.status).toBe(200);
+    // The embed exists to answer "may this caller act"; it is not part of any
+    // response body, and handlers spread the room straight into one.
+    expect(JSON.stringify(res.body)).not.toContain('room_members');
+  });
+
+  it('refuses a member who is not the owner without a third query', async () => {
+    makeDb([{ data: roomForCaller('spectator'), error: null }]);
+
+    const res = await request(app)
+      .patch('/api/v1/rooms/abc123def456')
+      .set('Authorization', 'Bearer test_token')
+      .send({ title: 'Hacked' });
+
+    expect(res.status).toBe(403);
+    expect(res.body.error.code).toBe('FORBIDDEN');
+    // The role rode along with the room, so nothing else had to be asked.
+    expect(tablesRead()).toEqual(['rooms']);
+  });
+
+  it('still tells an unsynced account apart from a non-member', async () => {
+    makeDb([
+      { data: roomForCaller(null), error: null },
+      { data: null, error: null },
+    ]);
+
+    const res = await request(app)
+      .patch('/api/v1/rooms/abc123def456')
+      .set('Authorization', 'Bearer test_token')
+      .send({ title: 'Updated' });
+
+    // An empty embed is both "never joined" and "no `users` row at all", and the
+    // two answer differently — so this one path buys the answer with a query.
+    expect(res.status).toBe(404);
+    expect(res.body.error.code).toBe('USER_NOT_FOUND');
+    expect(tablesRead()).toEqual(['rooms', 'users']);
+  });
+
+  it('refuses a synced non-member with FORBIDDEN, not NOT_FOUND', async () => {
+    makeDb([
+      { data: roomForCaller(null), error: null },
+      { data: { id: 'u_stranger' }, error: null },
+    ]);
+
+    const res = await request(app)
+      .patch('/api/v1/rooms/abc123def456')
+      .set('Authorization', 'Bearer test_token')
+      .send({ title: 'Updated' });
+
+    expect(res.status).toBe(403);
+    expect(res.body.error.code).toBe('FORBIDDEN');
+  });
+
+  it('answers a missing room without asking who the caller is', async () => {
+    makeDb([{ data: null, error: null }]);
+
+    const res = await request(app)
+      .patch('/api/v1/rooms/nope12345678')
+      .set('Authorization', 'Bearer test_token')
+      .send({ title: 'Updated' });
+
+    expect(res.status).toBe(404);
+    expect(res.body.error.code).toBe('NOT_FOUND');
+    expect(tablesRead()).toEqual(['rooms']);
+  });
+
+  it('reads a joining member once, room and role together', async () => {
+    makeDb([{ data: roomForCaller('collaborator'), error: null }]);
+
+    const res = await request(app)
+      .post('/api/v1/rooms/abc123def456/join')
+      .set('Authorization', 'Bearer test_token');
+
+    expect(res.status).toBe(200);
+    expect(res.body.data.already_member).toBe(true);
+    // Was ['rooms', 'users', 'room_members'].
+    expect(tablesRead()).toEqual(['rooms']);
+  });
+
+  it('removes a member with one lookup instead of two', async () => {
+    makeDb([
+      { data: roomForCaller('collaborator'), error: null },
+      { data: null, error: null },
+    ]);
+
+    const res = await request(app)
+      .post('/api/v1/rooms/abc123def456/leave')
+      .set('Authorization', 'Bearer test_token');
+
+    expect(res.status).toBe(200);
+    // Was ['users', 'rooms', 'room_members'].
+    expect(tablesRead()).toEqual(['rooms', 'room_members']);
   });
 });

@@ -222,7 +222,7 @@ describe('CollegeLeaderboard — no week wears another week rank', () => {
   });
 
   it('ignores a slower request for a week the user has left', async () => {
-    const pending: Record<string, (value: unknown) => void> = {};
+    const pending: Record<string, () => void> = {};
     mockApiGet.mockImplementation(
       (url: string) =>
         new Promise((resolve) => {

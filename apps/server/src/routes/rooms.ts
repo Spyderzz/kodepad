@@ -66,16 +66,58 @@ async function findRoomByNanoid(nanoid: string): Promise<RoomRow | null> {
 }
 
 /**
- * Get the role of `dbUserId` inside `roomId`.
+ * A room plus the calling user's own `room_members` row, in one query.
+ *
+ * `room_members` is a left embed, so a room the caller has never joined still
+ * comes back. The nested `users!inner` is what a Clerk sub can be matched
+ * against -- `room_members` stores a Supabase `users.id`, and a request only
+ * carries the sub -- and being inner is what narrows the array to the caller's
+ * own row rather than the room's whole roster.
  */
-async function getMemberRole(roomId: string, dbUserId: string): Promise<string | null> {
+const ROOM_WITH_CALLER = '*, room_members(role, user_id, users!inner(clerk_id))';
+
+/** The caller's membership, as `ROOM_WITH_CALLER` embeds it. */
+interface CallerMembership {
+  role: string;
+  user_id: string;
+}
+
+/**
+ * Fetch a room by nanoid together with the caller's membership in it.
+ *
+ * Owner-only routes used to spend three sequential round trips here -- the room,
+ * the caller's `users.id`, then their `room_members` row -- before the handler
+ * ran the query it was actually called for. Each waited on the one before it,
+ * and two of the three asked what this single join already answers.
+ *
+ * The embed is stripped off the room that comes back, so handlers can keep
+ * spreading it straight into a response body.
+ */
+async function findRoomForCaller(
+  nanoid: string,
+  clerkId: string | null,
+): Promise<{ room: RoomRow; membership: CallerMembership | null } | null> {
+  // An anonymous caller has no membership to embed, and filtering on a missing
+  // clerk id would ask PostgREST for `clerk_id=eq.null`.
+  if (!clerkId) {
+    const room = await findRoomByNanoid(nanoid);
+    return room ? { room, membership: null } : null;
+  }
+
   const { data } = await supabase
-    .from('room_members')
-    .select('role')
-    .eq('room_id', roomId)
-    .eq('user_id', dbUserId)
+    .from('rooms')
+    .select(ROOM_WITH_CALLER)
+    .eq('nanoid', nanoid)
+    .eq('room_members.users.clerk_id', clerkId)
     .maybeSingle();
-  return data?.role ?? null;
+
+  if (!data) return null;
+
+  const { room_members: members, ...room } = data as unknown as RoomRow & {
+    room_members?: CallerMembership[] | null;
+  };
+
+  return { room: room as RoomRow, membership: members?.[0] ?? null };
 }
 
 /**
@@ -87,22 +129,29 @@ async function verifyOwnership(
   nanoid: string,
   clerkId: string,
 ): Promise<{ room: RoomRow; dbUserId: string }> {
-  const room = await findRoomByNanoid(nanoid);
-  if (!room) {
+  const found = await findRoomForCaller(nanoid, clerkId);
+  if (!found) {
     throw { statusCode: 404, code: 'NOT_FOUND', message: 'Room not found' };
   }
 
-  const dbUserId = await resolveDbUserId(clerkId);
-  if (!dbUserId) {
-    throw { statusCode: 404, code: 'USER_NOT_FOUND', message: 'User not found in database' };
-  }
+  const { room, membership } = found;
 
-  const role = await getMemberRole(room.id, dbUserId);
-  if (role !== 'owner') {
+  if (!membership) {
+    // An empty embed means both "never joined this room" and "no `users` row at
+    // all", and those two answer differently. Only this path -- a request that
+    // is about to be refused either way -- pays for a query to tell them apart.
+    const dbUserId = await resolveDbUserId(clerkId);
+    if (!dbUserId) {
+      throw { statusCode: 404, code: 'USER_NOT_FOUND', message: 'User not found in database' };
+    }
     throw { statusCode: 403, code: 'FORBIDDEN', message: 'Only the room owner can perform this action' };
   }
 
-  return { room, dbUserId };
+  if (membership.role !== 'owner') {
+    throw { statusCode: 403, code: 'FORBIDDEN', message: 'Only the room owner can perform this action' };
+  }
+
+  return { room, dbUserId: membership.user_id };
 }
 
 // ─── POST /api/v1/rooms ───────────────────────────────────────
@@ -484,14 +533,19 @@ router.post('/:nanoid/join', optionalAuth, async (req, res, next) => {
     const clerkId = getUserId(req as unknown as Record<string, unknown>);
     const nanoid = req.params.nanoid as string;
 
-    const room = await findRoomByNanoid(nanoid);
-    if (!room) {
+    // One query for the room and the caller's place in it. This was the room,
+    // then the caller's `users.id`, then their `room_members` row, each waiting
+    // on the last.
+    const found = await findRoomForCaller(nanoid, clerkId);
+    if (!found) {
       res.status(404).json({
         success: false,
         error: { code: 'NOT_FOUND', message: 'Room not found' },
       });
       return;
     }
+
+    const { room, membership } = found;
 
     if (!room.is_live) {
       res.status(400).json({
@@ -509,9 +563,11 @@ router.post('/:nanoid/join', optionalAuth, async (req, res, next) => {
       return;
     }
 
-    // Resolve db user ID (anonymous users are allowed if room is public)
-    let dbUserId: string | null = null;
-    if (clerkId) {
+    // Resolve db user ID (anonymous users are allowed if room is public).
+    // A member's id arrived with the room; only a signed-in non-member still
+    // has to be looked up, because the insert below needs an id to write.
+    let dbUserId: string | null = membership?.user_id ?? null;
+    if (clerkId && !dbUserId) {
       dbUserId = await resolveDbUserId(clerkId);
     }
 
@@ -563,7 +619,7 @@ router.post('/:nanoid/join', optionalAuth, async (req, res, next) => {
 
     // Check for banned status (only for authenticated users)
     if (dbUserId && clerkId) {
-      const role = await getMemberRole(room.id, dbUserId);
+      const role = membership?.role ?? null;
       if (role === 'banned') {
         res.status(403).json({
           success: false,
@@ -731,21 +787,26 @@ router.post('/:nanoid/leave', optionalAuth, async (req, res, next) => {
       return;
     }
 
-    const dbUserId = await resolveDbUserId(clerkId);
-    if (!dbUserId) {
+    const nanoid = req.params.nanoid as string;
+    const found = await findRoomForCaller(nanoid, clerkId);
+    if (!found) {
       res.status(404).json({
         success: false,
-        error: { code: 'USER_NOT_FOUND', message: 'User not found in database' },
+        error: { code: 'NOT_FOUND', message: 'Room not found' },
       });
       return;
     }
 
-    const nanoid = req.params.nanoid as string;
-    const room = await findRoomByNanoid(nanoid);
-    if (!room) {
+    const { room, membership } = found;
+
+    // A member's own id came back with the room. Someone who is not in the room
+    // still needs looking up, only to tell "not synced" apart from "not a
+    // member" -- the delete below is a no-op either way.
+    const dbUserId = membership?.user_id ?? (await resolveDbUserId(clerkId));
+    if (!dbUserId) {
       res.status(404).json({
         success: false,
-        error: { code: 'NOT_FOUND', message: 'Room not found' },
+        error: { code: 'USER_NOT_FOUND', message: 'User not found in database' },
       });
       return;
     }
