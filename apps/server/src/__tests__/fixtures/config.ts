@@ -62,5 +62,9 @@ export const testConfig: ServerConfig = {
     tool_call_timeout_ms: 10000,
     tool_budget_ms: 25000,
     max_tool_response_tokens: 4000,
+    health_check_interval_ms: 30000,
+    allow_user_servers: false,
+    max_user_servers: 3,
+    allowed_hosts: [],
   },
 };

@@ -147,6 +147,9 @@ export const config: ServerConfig = {
     tool_budget_ms: optionalInt('MCP_TOOL_BUDGET_MS', 25_000),
     max_tool_response_tokens: optionalInt('MCP_MAX_TOOL_RESPONSE_TOKENS', 4_000),
     health_check_interval_ms: optionalInt('MCP_HEALTH_CHECK_INTERVAL_MS', 60_000),
+    allow_user_servers: optionalBool('MCP_ALLOW_USER_SERVERS', false),
+    max_user_servers: optionalInt('MCP_MAX_USER_SERVERS', 3),
+    allowed_hosts: optional('MCP_ALLOWED_HOSTS', '').split(',').filter(Boolean),
   },
 };
 
