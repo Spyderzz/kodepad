@@ -742,6 +742,8 @@ export interface ServerConfig {
     tool_call_timeout_ms: number;
     tool_budget_ms: number;
     max_tool_response_tokens: number;
+    /** Health check interval for remote servers. 0 = disabled. */
+    health_check_interval_ms: number;
   };
 }
 

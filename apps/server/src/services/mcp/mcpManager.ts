@@ -75,6 +75,10 @@ interface RegisteredServer {
   injectedParams: string[];
   /** Tools hidden from the model entirely, by unqualified name. */
   denyList: Set<string>;
+  /** Factory that creates a fresh transport on demand — used by reconnect. */
+  transportFactory?: () => Transport | Promise<Transport>;
+  /** In-process MCP server reference — needed to re-link memory transports. */
+  inProcessServer?: McpServer;
 }
 
 export interface RegisterOptions {
@@ -83,6 +87,8 @@ export interface RegisterOptions {
   /** Unqualified tool names to hide — a read-only posture over a read/write server. */
   denyList?: string[];
   endpoint?: string;
+  /** Factory that creates a fresh transport on demand — used for reconnection. */
+  transportFactory?: () => Transport | Promise<Transport>;
 }
 
 /**
@@ -155,6 +161,12 @@ export class McpManager {
 
   /** `server\0tool` → qualified name. The reverse direction, kept explicit. */
   private byToolKey = new Map<string, string>();
+
+  /** Timer ID for periodic health checks. */
+  private healthCheckInterval: ReturnType<typeof setInterval> | null = null;
+
+  /** Tracks the previous health state of each server for transition logging. */
+  private previousHealth = new Map<string, McpServerHealth>();
 
   /**
    * Build the name the model will use.
@@ -240,8 +252,10 @@ export class McpManager {
       endpoint: options.endpoint,
       injectedParams: options.injectedParams ?? [],
       denyList: new Set(options.denyList ?? []),
+      transportFactory: options.transportFactory,
     };
     this.servers.set(name, server);
+    this.setHealth(name, 'connecting');
 
     const client = new Client(
       { name: 'kodepad', version: '0.1.0' },
@@ -252,15 +266,14 @@ export class McpManager {
       await client.connect(transport, { timeout: config.mcp.connect_timeout_ms });
       server.client = client;
       await this.loadTools(server);
-      server.health = 'ready';
+      this.setHealth(name, 'ready');
       logger.info('MCP server ready', {
         server: name,
         transport: transportType,
         tools: server.tools.length,
       });
     } catch (err) {
-      server.health = 'failed';
-      server.lastError = (err as Error).message;
+      this.setHealth(name, 'failed', (err as Error).message);
       server.tools = [];
       this.forgetServerNames(name);
       logger.warn('MCP server failed to connect', { server: name, error: server.lastError });
@@ -459,12 +472,159 @@ export class McpManager {
     });
   }
 
+  /**
+   * Update a server's health and log transitions.
+   */
+  private setHealth(name: string, health: McpServerHealth, lastError?: string): void {
+    const server = this.servers.get(name);
+    if (!server) return;
+
+    const prev = this.previousHealth.get(name);
+    if (prev !== health) {
+      logger.info('MCP server health changed', {
+        server: name,
+        from: prev ?? 'unknown',
+        to: health,
+        ...(lastError ? { error: lastError } : {}),
+      });
+      this.previousHealth.set(name, health);
+    }
+
+    server.health = health;
+    if (lastError !== undefined) {
+      server.lastError = lastError;
+    }
+  }
+
+  /**
+   * Check if a remote server is still alive.
+   *
+   * For stdio: checks if the subprocess is still running.
+   * For HTTP: sends an MCP ping request.
+   * In-process servers are never checked — they cannot go down.
+   */
+  async healthCheckServer(name: string): Promise<boolean> {
+    const server = this.servers.get(name);
+    if (!server || server.transport === 'in-process' || server.health === 'disabled') {
+      return true; // Not a remote server or deliberately off.
+    }
+
+    if (!server.client) {
+      this.setHealth(name, 'failed', 'No client connected');
+      return false;
+    }
+
+    try {
+      // Use the MCP ping method to verify the connection is alive.
+      // This is non-blocking for the caller but may take time — the caller
+      // (HealthChecker) runs this in the background.
+      await server.client.ping();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Reconnect a previously-registered remote server using its stored transport factory.
+   *
+   * On success, reloads tools and marks the server as ready.
+   * On failure, stays failed and tries again at the next interval.
+   */
+  async reconnectServer(name: string): Promise<void> {
+    const server = this.servers.get(name);
+    if (!server || server.transport === 'in-process' || server.health === 'disabled') {
+      return; // Not a remote server or deliberately off.
+    }
+
+    if (!server.transportFactory) {
+      logger.warn('MCP server reconnect skipped — no transport factory', { server: name });
+      return;
+    }
+
+    this.setHealth(name, 'connecting');
+
+    // Close the old client if it exists.
+    if (server.client) {
+      await server.client.close().catch(() => undefined);
+      server.client = undefined;
+    }
+
+    const client = new Client(
+      { name: 'kodepad', version: '0.1.0' },
+      { capabilities: {} },
+    );
+
+    try {
+      const transport = await Promise.resolve(server.transportFactory());
+      await client.connect(transport, { timeout: config.mcp.connect_timeout_ms });
+      server.client = client;
+      await this.loadTools(server);
+      this.setHealth(name, 'ready');
+      logger.info('MCP server reconnected', { server: name, tools: server.tools.length });
+    } catch (err) {
+      this.setHealth(name, 'failed', (err as Error).message);
+      server.tools = [];
+      this.forgetServerNames(name);
+      logger.warn('MCP server reconnect failed', { server: name, error: server.lastError });
+      await client.close().catch(() => undefined);
+    }
+  }
+
+  /**
+   * Start periodic health checks for all remote servers.
+   *
+   * Health checks run in the background and never block user requests.
+   * When MCP_HEALTH_CHECK_INTERVAL_MS is 0, no timer is started.
+   */
+  startHealthCheck(intervalMs: number): void {
+    if (intervalMs <= 0) return;
+
+    this.stopHealthCheck(); // Clear any existing timer.
+
+    this.healthCheckInterval = setInterval(async () => {
+      for (const [name, server] of this.servers) {
+        if (server.transport === 'in-process' || server.health === 'disabled') continue;
+
+        const alive = await this.healthCheckServer(name);
+        if (!alive && server.health !== 'failed') {
+          this.setHealth(name, 'failed', 'Health check failed');
+        } else if (alive && server.health === 'failed') {
+          // Server was failed but is now alive — attempt reconnection.
+          await this.reconnectServer(name);
+        }
+      }
+    }, intervalMs);
+
+    logger.info('MCP health check started', { interval_ms: intervalMs });
+  }
+
+  /**
+   * Stop periodic health checks.
+   */
+  stopHealthCheck(): void {
+    if (this.healthCheckInterval) {
+      clearInterval(this.healthCheckInterval);
+      this.healthCheckInterval = null;
+      logger.info('MCP health check stopped');
+    }
+  }
+
+  /**
+   * Get the names of all registered servers (for health checking).
+   */
+  getServerNames(): string[] {
+    return [...this.servers.keys()];
+  }
+
   async shutdown(): Promise<void> {
+    this.stopHealthCheck();
     const clients = [...this.servers.values()].map((server) => server.client).filter(Boolean);
     await Promise.all(clients.map((client) => client!.close().catch(() => undefined)));
     this.servers.clear();
     this.byQualifiedName.clear();
     this.byToolKey.clear();
+    this.previousHealth.clear();
   }
 }
 
