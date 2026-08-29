@@ -32,7 +32,7 @@ import type { FunctionDeclaration } from '@google/genai';
 
 // ─── Mocks ──────────────────────────────────────────────────────
 
-const { mockRedis, mockMcpManager, mockEstimateTokens, mockGenerate, mockConfig } = vi.hoisted(() => ({
+const { mockRedis, mockMcpManager, mockEstimateTokens, mockGenerate, mockConfig, mockCheckMcpToolRateLimit } = vi.hoisted(() => ({
   mockRedis: {
     get: vi.fn<(key: string) => Promise<string | null>>().mockResolvedValue(null),
     set: vi.fn().mockResolvedValue('OK'),
@@ -66,12 +66,14 @@ const { mockRedis, mockMcpManager, mockEstimateTokens, mockGenerate, mockConfig 
       api_key: 'test-gemini-key',
     },
   },
+  mockCheckMcpToolRateLimit: vi.fn().mockResolvedValue({ allowed: true, remaining: 49 }),
 }));
 
 vi.mock('../services/redis.js', () => ({ redis: mockRedis }));
 vi.mock('../services/aiUsage.js', () => ({ estimateTokens: mockEstimateTokens }));
 vi.mock('../services/mcp/mcpManager.js', () => ({ mcpManager: mockMcpManager }));
 vi.mock('../lib/config.js', () => ({ config: mockConfig }));
+vi.mock('../services/mcp/rateLimit.js', () => ({ checkMcpToolRateLimit: mockCheckMcpToolRateLimit }));
 
 // Mock gemini.js functions used by the orchestrator
 vi.mock('../services/gemini.js', () => ({
@@ -189,6 +191,7 @@ beforeEach(() => {
     { name: 'room_context__get_room_file_tree', description: 'List workspace files' } as FunctionDeclaration,
   ]);
   mockMcpManager.callTool.mockResolvedValue({ ok: true, isError: false, text: 'file1.ts\nfile2.ts' });
+  mockCheckMcpToolRateLimit.mockResolvedValue({ allowed: true, remaining: 49 });
 });
 
 describe('mcpOrchestrator — no tools path', () => {
@@ -519,5 +522,82 @@ describe('mcpOrchestrator — citations', () => {
 
     expect(result.usedTools).toBe(false);
     expect(result.toolsUsed.length).toBe(0);
+  });
+});
+
+describe('mcpOrchestrator — per-user rate limiting', () => {
+  it('blocks tool call when rate limit exceeded', async () => {
+    const orchestrator = await getOrchestrator();
+    const { res, writes } = fakeRes();
+
+    // Rate limit exceeded
+    mockCheckMcpToolRateLimit.mockResolvedValue({ allowed: false, remaining: 0 });
+
+    mockGenerate
+      .mockResolvedValueOnce(geminiStreamWithFunctionCalls(
+        [{ name: 'room_context__read_room_file', args: { path: 'index.ts' } }],
+        [],
+      ))
+      .mockResolvedValueOnce(geminiStream(['Answer from what you have'], 30));
+
+    const result = await orchestrator.runAgenticLoop({
+      kind: 'explain',
+      systemInstruction: 'Explain code',
+      userPrompt: 'Explain this code',
+      roomNanoid: 'test-room',
+      userId: 'user-1',
+      res,
+    }, mockGenerate);
+
+    // The model's rate-limited tool call (read_room_file) must NOT reach callTool.
+    // The host-initiated file-tree prefetch runs before the loop and is not
+    // rate-limited, so callTool is only ever invoked for get_room_file_tree.
+    const readFileCalls = mockMcpManager.callTool.mock.calls.filter(
+      (c) => c[0] === 'room_context__read_room_file',
+    );
+    expect(readFileCalls.length).toBe(0);
+
+    // Rate limit check should have been called
+    expect(mockCheckMcpToolRateLimit).toHaveBeenCalledWith('user-1');
+
+    // Error frame should have been emitted with the rate-limit label
+    const framePayloads = frames(writes);
+    const errorFrame = framePayloads.find((f) => (f.tool as Record<string, unknown>)?.phase === 'error');
+    expect(errorFrame).toBeDefined();
+    expect((errorFrame!.tool as Record<string, unknown>).label).toBe('rate limit exceeded');
+
+    // The loop degrades gracefully — the model produces a final answer despite
+    // the blocked tool. A rate-limited call is not recorded as a used tool,
+    // matching the budget-exhausted path (both `continue` before recording).
+    expect(result.text).toBe('Answer from what you have');
+  });
+
+  it('skips rate limit check when no userId provided', async () => {
+    const orchestrator = await getOrchestrator();
+    const { res } = fakeRes();
+
+    mockGenerate
+      .mockResolvedValueOnce(geminiStreamWithFunctionCalls(
+        [{ name: 'room_context__read_room_file', args: { path: 'index.ts' } }],
+        [],
+      ))
+      .mockResolvedValueOnce(geminiStream(['Answer'], 30));
+
+    mockMcpManager.callTool.mockResolvedValue({ ok: true, isError: false, text: 'const x = 1;' });
+
+    await orchestrator.runAgenticLoop({
+      kind: 'explain',
+      systemInstruction: 'Explain code',
+      userPrompt: 'Explain this code',
+      roomNanoid: 'test-room',
+      // No userId
+      res,
+    }, mockGenerate);
+
+    // Rate limit should NOT have been checked
+    expect(mockCheckMcpToolRateLimit).not.toHaveBeenCalled();
+
+    // Tool should have been called normally
+    expect(mockMcpManager.callTool).toHaveBeenCalled();
   });
 });
