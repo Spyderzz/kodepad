@@ -744,6 +744,8 @@ export interface ServerConfig {
     max_tool_response_tokens: number;
     /** Health check interval for remote servers. 0 = disabled. */
     health_check_interval_ms: number;
+    /** Max tool calls per user per minute. */
+    user_tool_rate_limit: number;
   };
 }
 

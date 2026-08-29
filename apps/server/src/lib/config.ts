@@ -147,6 +147,7 @@ export const config: ServerConfig = {
     tool_budget_ms: optionalInt('MCP_TOOL_BUDGET_MS', 25_000),
     max_tool_response_tokens: optionalInt('MCP_MAX_TOOL_RESPONSE_TOKENS', 4_000),
     health_check_interval_ms: optionalInt('MCP_HEALTH_CHECK_INTERVAL_MS', 60_000),
+    user_tool_rate_limit: optionalInt('MCP_USER_TOOL_RATE_LIMIT', 50),
   },
 };
 

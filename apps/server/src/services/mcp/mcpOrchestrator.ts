@@ -19,6 +19,7 @@ import { logger } from '../../lib/logger.js';
 import { estimateTokens } from '../aiUsage.js';
 import { redis } from '../redis.js';
 import { mcpManager } from './mcpManager.js';
+import { checkMcpToolRateLimit } from './rateLimit.js';
 
 // ─── Types ──────────────────────────────────────────────────────
 
@@ -27,6 +28,7 @@ export interface AgenticRequest {
   systemInstruction: string;
   userPrompt: string;
   roomNanoid?: string;
+  userId?: string;
   res: import('express').Response;
   abortSignal?: AbortSignal;
   /** Response-cache class; omitted for `implement`. */
@@ -124,7 +126,7 @@ export async function runAgenticLoop(
   req: AgenticRequest,
   generateFn: GeminiGenerateFunction,
 ): Promise<AgenticResult> {
-  const { kind, systemInstruction, userPrompt, roomNanoid, res, abortSignal, cacheKind } = req;
+  const { kind, systemInstruction, userPrompt, roomNanoid, userId, res, abortSignal, cacheKind } = req;
 
   let toolsUsed: McpToolInvocation[] = [];
   let totalToolMs = 0;
@@ -324,6 +326,26 @@ export async function runAgenticLoop(
         res.write(`data: ${JSON.stringify(errorFrame)}\n\n`);
         results.push({ name: call.name, response: 'Error: Tool budget exhausted. Answer from what you have.' });
         continue;
+      }
+
+      // Per-user rate limit check
+      if (userId) {
+        const rateLimitResult = await checkMcpToolRateLimit(userId);
+        if (!rateLimitResult.allowed) {
+          const errorFrame: AiToolFrame = {
+            tool: {
+              server: mcpManager.resolveQualifiedName(call.name)?.serverName ?? 'unknown',
+              name: call.name,
+              label: 'rate limit exceeded',
+              phase: 'error',
+              seq,
+              duration_ms: Date.now() - toolStartTime,
+            },
+          };
+          res.write(`data: ${JSON.stringify(errorFrame)}\n\n`);
+          results.push({ name: call.name, response: 'Error: Rate limit exceeded. Too many tool calls. Please answer from what you have so far.' });
+          continue;
+        }
       }
 
       // Call the tool (never throws — returns { ok: false } on failure)
