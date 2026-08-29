@@ -64,5 +64,8 @@ export const testConfig: ServerConfig = {
     max_tool_response_tokens: 4000,
     health_check_interval_ms: 60000,
     user_tool_rate_limit: 50,
+    allow_user_servers: false,
+    max_user_servers: 3,
+    allowed_hosts: [],
   },
 };

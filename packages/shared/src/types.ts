@@ -746,6 +746,12 @@ export interface ServerConfig {
     health_check_interval_ms: number;
     /** Max tool calls per user per minute. */
     user_tool_rate_limit: number;
+    /** Allow room owners to register their own MCP servers (HTTP/SSE only). */
+    allow_user_servers: boolean;
+    /** Max user-registered servers per room. */
+    max_user_servers: number;
+    /** Comma-separated hostnames that user-registered servers can connect to. Empty = no connections allowed. */
+    allowed_hosts: string[];
   };
 }
 
@@ -804,6 +810,30 @@ export interface McpContextStatus {
     max_tool_rounds: number;
     tool_budget_ms: number;
     max_tool_response_tokens: number;
+  };
+}
+
+// ─── Enterprise MCP Server Registry (Phase 5.8) ──────────────────────
+
+export interface RoomMcpOverride {
+  name: string;
+  url: string;
+  transport: 'http' | 'sse';
+  enabled: boolean;
+}
+
+export interface McpRegistryStatus {
+  room_servers: Array<{
+    name: string;
+    url: string;
+    transport: string;
+    healthy: boolean;
+    tool_count: number;
+    last_error?: string;
+  }>;
+  limits: {
+    max_servers: number;
+    allowed_hosts: string[];
   };
 }
 
