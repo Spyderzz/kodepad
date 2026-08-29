@@ -777,7 +777,7 @@ export interface AiToolFrame {
     server: string;
     name: string;
     label: string;
-    phase: 'start' | 'done' | 'error' | 'cached';
+    phase: 'start' | 'done' | 'error' | 'cached' | 'reasoning';
     seq: number;
     duration_ms?: number;
   };
@@ -790,6 +790,7 @@ export interface AiContextFrame {
     tool_ms: number;
     truncated: boolean;
     budget_exhausted: boolean;
+    context_tokens_used: number;
   };
 }
 

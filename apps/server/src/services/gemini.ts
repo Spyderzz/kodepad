@@ -19,7 +19,7 @@ import { redis } from './redis.js';
 
 let genAI: GoogleGenAI | null = null;
 
-function getClient(): GoogleGenAI {
+export function getClient(): GoogleGenAI {
   if (!genAI) {
     if (!config.gemini.api_key) {
       throw new Error('Gemini API key not configured. Set GEMINI_API_KEY in your environment.');
@@ -115,12 +115,12 @@ const REPLAY_CHUNK = 256;
  * serving them for another day. `kind` is redundant with the hash — the system
  * prompts already differ — but it keeps the keyspace legible to `SCAN`.
  */
-function aiCacheKey(kind: AiCacheKind, prompt: string): string {
+export function aiCacheKey(kind: AiCacheKind, prompt: string): string {
   return `cache:ai:${kind}:${createHash('sha256').update(prompt, 'utf8').digest('hex')}`;
 }
 
 /** A cached answer, or `null` when there is none — or when Redis is unreachable. */
-async function readCachedAnswer(key: string): Promise<string | null> {
+export async function readCachedAnswer(key: string): Promise<string | null> {
   try {
     return await redis.get(key);
   } catch (err) {
@@ -131,7 +131,7 @@ async function readCachedAnswer(key: string): Promise<string | null> {
 }
 
 /** Store an answer for later. A cache failure must never fail the request. */
-async function writeCachedAnswer(key: string, text: string): Promise<void> {
+export async function writeCachedAnswer(key: string, text: string): Promise<void> {
   try {
     await redis.set(key, text, 'EX', AI_CACHE_TTL);
   } catch (err) {
@@ -140,7 +140,7 @@ async function writeCachedAnswer(key: string, text: string): Promise<void> {
 }
 
 /** Emit a cached answer as the same SSE frame sequence a live stream produces. */
-function replayCachedAnswer(text: string, res: import('express').Response): void {
+export function replayCachedAnswer(text: string, res: import('express').Response): void {
   for (let i = 0; i < text.length; i += REPLAY_CHUNK) {
     const token = text.slice(i, i + REPLAY_CHUNK);
     res.write(`data: ${JSON.stringify({ token, done: false })}\n\n`);
