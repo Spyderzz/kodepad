@@ -9,7 +9,26 @@
  * - Endpoint redaction strips credentials and query strings
  * - Transports connect and disconnect cleanly
  */
+
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+vi.mock('../lib/logger.js', () => ({
+  logger: {
+    debug: vi.fn(),
+    info: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn(),
+  },
+}));
+vi.mock('../lib/config.js', () => ({
+  config: {
+    mcp: {
+      enabled: true,
+      connect_timeout_ms: 8000,
+      context7_url: 'https://mcp.context7.com/mcp',
+    },
+  },
+}));
 import { getDefaultEnvironment } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { createGithubStdioTransport, createStdioTransport } from '../services/mcp/transports/stdio.js';
 import { redactUrl, createContext7HttpTransport, createHttpTransport } from '../services/mcp/transports/http.js';

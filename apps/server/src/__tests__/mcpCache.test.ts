@@ -11,6 +11,7 @@
  * - Errors are swallowed (cache failures don't block tool calls)
  * - Repo identity resolution from rooms table
  */
+
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 // Mock variables MUST use vi.hoisted() so they are available when vi.mock
@@ -29,12 +30,21 @@ const { mockRedis, mockSupabase } = vi.hoisted(() => ({
 
 vi.mock('../services/redis.js', () => ({ redis: mockRedis }));
 vi.mock('../services/supabase.js', () => ({ supabase: mockSupabase }));
-vi.mock('../../lib/logger.js', () => ({
+vi.mock('../lib/logger.js', () => ({
   logger: {
     debug: vi.fn(),
     info: vi.fn(),
     warn: vi.fn(),
     error: vi.fn(),
+  },
+}));
+vi.mock('../lib/config.js', () => ({
+  config: {
+    mcp: {
+      enabled: true,
+      connect_timeout_ms: 8000,
+    },
+    supabase: { url: 'https://test.supabase.co', service_role_key: 'test-key' },
   },
 }));
 
