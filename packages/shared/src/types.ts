@@ -937,6 +937,20 @@ export interface AiSessionReport {
     code: string;
     generated_at: string;
   }>;
+  /** Absent when no generation in the window used tools. */
+  context_sources?: {
+    total_tool_calls: number;
+    cached_calls: number;
+    total_tool_ms: number;
+    /** Grouped and counted, most-used first. */
+    by_source: Array<{
+      server: string;
+      tool: string;
+      calls: number;
+      /** Distinct redacted targets — file paths, library names. Capped at 20. */
+      targets: string[];
+    }>;
+  };
 }
 
 export interface AiReportPdfRequest {
