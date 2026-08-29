@@ -730,6 +730,76 @@ export interface ServerConfig {
     secret_key: string;
     cdn_url: string;
   };
+
+  mcp: {
+    enabled: boolean;
+    github_enabled: boolean;
+    context7_enabled: boolean;
+    context7_url: string;
+    connect_timeout_ms: number;
+    max_context_tokens: number;
+    max_tool_rounds: number;
+    tool_call_timeout_ms: number;
+    tool_budget_ms: number;
+    max_tool_response_tokens: number;
+  };
+}
+
+// ─── MCP Tool Host (Phase 5) ──────────────────────────────────────
+
+export type McpTransportType = 'in-process' | 'stdio' | 'sse' | 'http';
+
+export type McpServerHealth = 'ready' | 'connecting' | 'failed' | 'disabled';
+
+export interface McpServerStatus {
+  name: string;
+  transport: McpTransportType;
+  health: McpServerHealth;
+  tool_count: number;
+  endpoint?: string;
+  last_error?: string;
+}
+
+export interface McpToolInvocation {
+  server: string;
+  tool: string;
+  summary: string;
+  duration_ms: number;
+  cached: boolean;
+  ok: boolean;
+  result_bytes: number;
+}
+
+export interface AiToolFrame {
+  tool: {
+    server: string;
+    name: string;
+    label: string;
+    phase: 'start' | 'done' | 'error' | 'cached';
+    seq: number;
+    duration_ms?: number;
+  };
+}
+
+export interface AiContextFrame {
+  context: {
+    tools_used: McpToolInvocation[];
+    rounds: number;
+    tool_ms: number;
+    truncated: boolean;
+    budget_exhausted: boolean;
+  };
+}
+
+export interface McpContextStatus {
+  enabled: boolean;
+  servers: McpServerStatus[];
+  tools: Array<{ name: string; server: string; description: string }>;
+  limits: {
+    max_tool_rounds: number;
+    tool_budget_ms: number;
+    max_tool_response_tokens: number;
+  };
 }
 
 // ─── Profile & Portfolio (Phase 3.4) ──────────────────────────────

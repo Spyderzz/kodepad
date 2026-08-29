@@ -22,6 +22,18 @@ function optionalInt(key: string, fallback: number): number {
   return isNaN(parsed) ? fallback : parsed;
 }
 
+/**
+ * Read a boolean flag. Only the explicit negatives turn a default-on flag off, so
+ * a typo leaves the safer value in place rather than silently disabling a feature.
+ */
+function optionalBool(key: string, fallback: boolean): boolean {
+  const raw = process.env[key]?.trim().toLowerCase();
+  if (!raw) return fallback;
+  if (raw === 'false' || raw === '0' || raw === 'no' || raw === 'off') return false;
+  if (raw === 'true' || raw === '1' || raw === 'yes' || raw === 'on') return true;
+  return fallback;
+}
+
 const supabaseUrl = required('SUPABASE_URL');
 
 export const config: ServerConfig = {
@@ -122,6 +134,19 @@ export const config: ServerConfig = {
     // here; a trailing slash is stripped so the key can be appended directly.
     cdn_url: optional('SPACES_CDN_URL', '').trim().replace(/[/]+$/, ''),
   },
+
+  mcp: {
+    enabled: optionalBool('MCP_ENABLED', true),
+    github_enabled: optionalBool('MCP_GITHUB_ENABLED', false),
+    context7_enabled: optionalBool('MCP_CONTEXT7_ENABLED', false),
+    context7_url: optional('MCP_CONTEXT7_URL', 'https://mcp.context7.com/mcp'),
+    connect_timeout_ms: optionalInt('MCP_CONNECT_TIMEOUT_MS', 8_000),
+    max_context_tokens: optionalInt('MCP_MAX_CONTEXT_TOKENS', 32_000),
+    max_tool_rounds: optionalInt('MCP_MAX_TOOL_ROUNDS', 5),
+    tool_call_timeout_ms: optionalInt('MCP_TOOL_CALL_TIMEOUT_MS', 10_000),
+    tool_budget_ms: optionalInt('MCP_TOOL_BUDGET_MS', 25_000),
+    max_tool_response_tokens: optionalInt('MCP_MAX_TOOL_RESPONSE_TOKENS', 4_000),
+  },
 };
 
 /**
@@ -186,6 +211,20 @@ export function validateConfig(): string[] {
 
   if (config.database.pool_url && config.database.pool_max > 20) {
     warnings.push(`DATABASE_POOL_MAX is ${config.database.pool_max} — a transaction pooler multiplexes, so a high per-process ceiling only moves the queue.`);
+  }
+
+  // MCP: the two ways to enable a tool server that then does nothing.
+  if (config.mcp.github_enabled && !config.github.token) {
+    warnings.push('MCP_GITHUB_ENABLED is set without GITHUB_TOKEN — the GitHub tool server will connect unauthenticated and hit the 60 requests/hour anonymous limit almost immediately.');
+  }
+  if (!config.mcp.enabled && (config.mcp.github_enabled || config.mcp.context7_enabled)) {
+    warnings.push('MCP_ENABLED is false while a tool server is enabled — the master switch wins and no tools will be offered.');
+  }
+  if (config.mcp.max_tool_rounds > 8) {
+    warnings.push(`MCP_MAX_TOOL_ROUNDS is ${config.mcp.max_tool_rounds} — each round is a full model turn over the whole transcript so far.`);
+  }
+  if (config.mcp.tool_budget_ms < config.mcp.tool_call_timeout_ms) {
+    warnings.push(`MCP_TOOL_BUDGET_MS (${config.mcp.tool_budget_ms}) is below MCP_TOOL_CALL_TIMEOUT_MS (${config.mcp.tool_call_timeout_ms}) — one slow tool would exhaust the whole request's budget.`);
   }
 
   return warnings;

@@ -51,4 +51,16 @@ export const testConfig: ServerConfig = {
   gemini: { api_key: 'test', free_model: 'gemini-2.0-flash', pro_model: 'gemini-2.0-pro', rate_limit_per_min: 30 },
   admin: { clerk_ids: [] },
   spaces: { region: 'nyc3', bucket: 'test', access_key: '', secret_key: '', cdn_url: '' },
+  mcp: {
+    enabled: true,
+    github_enabled: false,
+    context7_enabled: false,
+    context7_url: 'https://mcp.context7.com/mcp',
+    connect_timeout_ms: 8000,
+    max_context_tokens: 32000,
+    max_tool_rounds: 5,
+    tool_call_timeout_ms: 10000,
+    tool_budget_ms: 25000,
+    max_tool_response_tokens: 4000,
+  },
 };
