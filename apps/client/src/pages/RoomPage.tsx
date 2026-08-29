@@ -102,6 +102,46 @@ function RemoteUserAvatars({ users }: { users: RemoteUser[] }) {
   );
 }
 
+/**
+ * Small indicator in the room top-bar showing MCP tool availability.
+ * Hidden entirely when MCP is disabled (no servers, no indicator).
+ */
+function McpStatusIndicator() {
+  const [status, setStatus] = useState<{ enabled: boolean; readyCount: number; tooltip: string } | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/v1/ai/context-status')
+      .then((res) => {
+        if (!res.ok) return null;
+        return res.json();
+      })
+      .then((data) => {
+        if (cancelled || !data) return;
+        const servers: Array<{ name: string; health: string }> = data.servers ?? [];
+        const enabled = data.enabled ?? false;
+        if (!enabled || servers.length === 0) return;
+        const readyCount = servers.filter((s) => s.health === 'ready').length;
+        const tooltip = servers.map((s) => `${s.name}: ${s.health}`).join('\n');
+        if (!cancelled) setStatus({ enabled, readyCount, tooltip });
+      })
+      .catch(() => { /* silent — indicator is best-effort */ });
+    return () => { cancelled = true; };
+  }, []);
+
+  if (!status || !status.enabled || status.readyCount === 0) return null;
+
+  return (
+    <div
+      className="flex items-center gap-1.5 rounded-lg bg-success/10 px-2 py-1 text-[10px] font-medium text-success"
+      title={status.tooltip}
+    >
+      <span className="h-1.5 w-1.5 rounded-full bg-success" />
+      <span>AI tools</span>
+    </div>
+  );
+}
+
 // ─── Main RoomPage ────────────────────────────────────────────
 
 export default function RoomPage() {
@@ -258,6 +298,7 @@ export default function RoomPage() {
           {isSpectator && <DelayIndicator state={spectatorState} />}
           <RemoteUserAvatars users={remoteUsers} />
           <RunButton onRun={handleRun} isRunning={isRunning} />
+          <McpStatusIndicator />
           <div
             className={`h-2 w-2 rounded-full ${
               yjsConnected ? 'bg-success' : yjsSynced ? 'bg-warning' : 'bg-error'
