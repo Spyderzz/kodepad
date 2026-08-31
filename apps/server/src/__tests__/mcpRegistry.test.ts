@@ -35,9 +35,16 @@ const mocks = vi.hoisted(() => ({
   mockSupabase: {
     from: vi.fn().mockReturnThis(),
     select: vi.fn().mockReturnThis(),
+    // The real chains are:
+    //   READ:  from('rooms').select('...').eq('nanoid', x).single()  — single() returns a promise
+    //   WRITE: from('rooms').update({...}).eq('nanoid', x)           — eq() is awaited directly
+    // `eq` stays chainable for the read path; `update` hands back a one-off object
+    // whose own `eq` returns the awaited write result, so neither chain breaks.
     eq: vi.fn().mockReturnThis(),
     single: vi.fn().mockResolvedValue({ data: null, error: null }),
-    update: vi.fn().mockReturnThis(),
+    update: vi.fn().mockImplementation(() => ({
+      eq: vi.fn().mockResolvedValue({ error: null }),
+    })),
   },
   mockCreateHttpTransport: vi.fn().mockReturnValue({
     transport: { start: vi.fn(), send: vi.fn(), close: vi.fn() },
@@ -241,7 +248,6 @@ describe('RoomMcpRegistry', () => {
   describe('addServerToRoom', () => {
     it('adds a valid server to room overrides', async () => {
       mocks.mockSupabase.single.mockResolvedValue({ data: { mcp_overrides: [] }, error: null });
-      mocks.mockSupabase.update.mockResolvedValue({ error: null });
 
       const override = {
         name: 'test-server',
@@ -332,7 +338,6 @@ describe('RoomMcpRegistry', () => {
         { name: 'to-keep', url: 'https://example.com/mcp', transport: 'http' as const, enabled: true },
       ];
       mocks.mockSupabase.single.mockResolvedValue({ data: { mcp_overrides: existingOverrides }, error: null });
-      mocks.mockSupabase.update.mockResolvedValue({ error: null });
 
       const overrides = await registry.removeServerFromRoom('test-room', 'to-remove');
 
@@ -355,7 +360,6 @@ describe('RoomMcpRegistry', () => {
         { name: 'test-server', url: 'https://example.com/mcp', transport: 'http' as const, enabled: true },
       ];
       mocks.mockSupabase.single.mockResolvedValue({ data: { mcp_overrides: existingOverrides }, error: null });
-      mocks.mockSupabase.update.mockResolvedValue({ error: null });
 
       const overrides = await registry.toggleServer('test-room', 'test-server', false);
 
