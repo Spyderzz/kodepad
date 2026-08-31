@@ -14,13 +14,55 @@ const router = Router();
 
 // ─── Helpers ────────────────────────────────────────────────────────
 
-async function findRoomByNanoid(nanoid: string) {
+/**
+ * A room plus the calling user's own `room_members` row, in one query.
+ *
+ * `room_members` is a left embed, so a room the caller has never joined still
+ * comes back; the nested `users!inner` is what a Clerk sub can be matched
+ * against, since `room_members` stores a Supabase `users.id`. The array holds
+ * the caller's own row and nothing else.
+ */
+const ROOM_WITH_CALLER = 'id, nanoid, title, owner_id, room_members(role, user_id, users!inner(clerk_id))';
+
+/** The caller's membership, as `ROOM_WITH_CALLER` embeds it. */
+interface CallerMembership {
+  role: string;
+  user_id: string;
+}
+
+interface ReportRoom {
+  id: string;
+  nanoid: string;
+  title: string;
+  owner_id: string;
+}
+
+/**
+ * Fetch a room by nanoid together with the caller's membership in it.
+ *
+ * One report request used to read `rooms` twice and `users` and `room_members`
+ * once each, in four sequential round trips: the room by nanoid, then -- inside
+ * the access check -- the caller's id, the *same* room again for its `owner_id`,
+ * and finally the membership row. This asks for all of it at once.
+ */
+async function findRoomForCaller(
+  nanoid: string,
+  clerkId: string,
+): Promise<{ room: ReportRoom; membership: CallerMembership | null } | null> {
   const { data } = await supabase
     .from('rooms')
-    .select('id, nanoid, title, owner_id')
+    .select(ROOM_WITH_CALLER)
     .eq('nanoid', nanoid)
+    .eq('room_members.users.clerk_id', clerkId)
     .maybeSingle();
-  return data;
+
+  if (!data) return null;
+
+  const { room_members: members, ...room } = data as unknown as ReportRoom & {
+    room_members?: CallerMembership[] | null;
+  };
+
+  return { room: room as ReportRoom, membership: members?.[0] ?? null };
 }
 
 async function resolveDbUserId(clerkId: string): Promise<string | null> {
@@ -34,30 +76,24 @@ async function resolveDbUserId(clerkId: string): Promise<string | null> {
 
 /**
  * Check if user is room owner or a room member with owner/collaborator role.
- * Professors (admin users) also allowed.
+ *
+ * The membership came back with the room, so the common case decides here
+ * without touching the database again. A caller with no membership row can
+ * still be the owner -- owning a room and being listed in it are separate
+ * facts -- and that is the one case that pays for a second query.
  */
-async function canViewReport(roomId: string, clerkId: string): Promise<boolean> {
+async function canViewReport(
+  room: ReportRoom,
+  membership: CallerMembership | null,
+  clerkId: string,
+): Promise<boolean> {
+  if (membership) {
+    if (membership.user_id === room.owner_id) return true;
+    return membership.role === 'owner' || membership.role === 'collaborator';
+  }
+
   const dbUserId = await resolveDbUserId(clerkId);
-  if (!dbUserId) return false;
-
-  // Owner check
-  const { data: room } = await supabase
-    .from('rooms')
-    .select('owner_id')
-    .eq('id', roomId)
-    .single();
-
-  if (room?.owner_id === dbUserId) return true;
-
-  // Member role check (collaborator+)
-  const { data: member } = await supabase
-    .from('room_members')
-    .select('role')
-    .eq('room_id', roomId)
-    .eq('user_id', dbUserId)
-    .maybeSingle();
-
-  return member?.role === 'owner' || member?.role === 'collaborator';
+  return dbUserId !== null && dbUserId === room.owner_id;
 }
 
 // ─── GET /api/v1/rooms/:nanoid/ai-report ────────────────────────────
@@ -76,14 +112,16 @@ router.get('/:nanoid/ai-report', requireAuth, async (req, res, next) => {
       return;
     }
 
-    const room = await findRoomByNanoid(nanoid);
-    if (!room) {
+    const found = await findRoomForCaller(nanoid, clerkId);
+    if (!found) {
       res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Room not found' } });
       return;
     }
 
+    const { room, membership } = found;
+
     // Access control — owner/collaborator only
-    const hasAccess = await canViewReport(room.id, clerkId);
+    const hasAccess = await canViewReport(room, membership, clerkId);
     if (!hasAccess) {
       res.status(403).json({
         success: false,

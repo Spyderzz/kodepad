@@ -8,6 +8,7 @@
  */
 import { Router } from 'express';
 import { optionalAuth } from '../middleware/auth.js';
+import { rateLimit } from '../middleware/rateLimit.js';
 import { S3Client, GetObjectCommand } from '@aws-sdk/client-s3';
 import { pipeline } from 'node:stream/promises';
 import { config } from '../lib/config.js';
@@ -15,6 +16,10 @@ import { logger } from '../lib/logger.js';
 import { supabase } from '../services/supabase.js';
 
 const router = Router();
+
+// One replay fans out into many segment requests, so the budget is high — but it
+// is still a budget: each request costs a Spaces GET plus egress.
+const proxyLimit = rateLimit({ bucket: 'spaces', max_requests: config.rate_limit.proxy_per_min });
 
 const s3 = new S3Client({
   region: config.spaces.region,
@@ -32,7 +37,7 @@ const s3 = new S3Client({
  * Key can contain slashes (e.g., recordings/room123/segment_0001.yjs.gz)
  * so we use a wildcard route.
  */
-router.get('/:key(*)', optionalAuth, async (req, res, next) => {
+router.get('/:key(*)', optionalAuth, proxyLimit, async (req, res, next) => {
   try {
     const params = req.params as Record<string, string>;
     const key = params['key(*)'] ?? params.key;
@@ -48,6 +53,14 @@ router.get('/:key(*)', optionalAuth, async (req, res, next) => {
       return;
     }
 
+    // Reject relative segments outright. S3 treats keys as opaque strings so
+    // these are not traversal there, but they let one object be named several
+    // ways — and the room-id the access check reads is parsed from that name.
+    if (key.split('/').some((seg) => seg === '..' || seg === '.')) {
+      res.status(400).json({ success: false, error: { code: 'VALIDATION', message: 'Invalid recording key format' } });
+      return;
+    }
+
     // Extract room ID from key: recordings/{roomId}/segment_XXXX.yjs.gz
     const keyParts = key.split('/');
     if (keyParts.length < 3) {
@@ -60,6 +73,7 @@ router.get('/:key(*)', optionalAuth, async (req, res, next) => {
     const reqAny = req as unknown as Record<string, unknown>;
     const clerkId = (reqAny.user as { sub?: string })?.sub ?? null;
     let hasAccess = false;
+    let isPublicRoom = false;
 
     const { data: room } = await supabase
       .from('rooms')
@@ -68,7 +82,8 @@ router.get('/:key(*)', optionalAuth, async (req, res, next) => {
       .maybeSingle();
 
     if (room) {
-      hasAccess = room.room_type === 'public';
+      isPublicRoom = room.room_type === 'public';
+      hasAccess = isPublicRoom;
 
       if (!hasAccess && clerkId) {
         const { data: user } = await supabase
@@ -104,7 +119,18 @@ router.get('/:key(*)', optionalAuth, async (req, res, next) => {
 
     // Set response headers
     res.setHeader('Content-Type', response.ContentType ?? 'application/gzip');
-    res.setHeader('Cache-Control', 'public, max-age=86400');
+
+    // Only a public room's segments may enter a shared cache. Every response
+    // here passes an authorization check first, so marking a private room's
+    // segment `public` lets any intermediary (nginx, CDN, corporate proxy)
+    // store it and later replay it to a client that would have been refused.
+    if (isPublicRoom) {
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+    } else {
+      res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+      res.setHeader('Vary', 'Authorization');
+    }
+
     if (response.ContentLength) {
       res.setHeader('Content-Length', response.ContentLength);
     }

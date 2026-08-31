@@ -4,7 +4,7 @@
  * Leaderboard functions use Redis sorted sets for real-time scoring.
  * Event functions use Supabase for persistence.
  */
-import { supabase } from './supabase.js';
+import { supabase, supabaseRead } from './supabase.js';
 import { redis } from './redis.js';
 import { logger } from '../lib/logger.js';
 import type {
@@ -100,6 +100,70 @@ export async function recordActivity(
   }
 }
 
+// --- Leaderboard entry hydration ------------------------------------
+
+interface ProfileRow {
+  id: string;
+  username: string | null;
+  display_name: string | null;
+  avatar_url: string | null;
+}
+
+/** Read the four activity counters out of a breakdown hash. */
+function readBreakdown(raw?: Record<string, string>): CollegeLeaderboardEntry['breakdown'] {
+  return {
+    room_create: parseInt(raw?.room_create ?? '0'),
+    contribution_approved: parseInt(raw?.contribution_approved ?? '0'),
+    execution_run: parseInt(raw?.execution_run ?? '0'),
+    room_join: parseInt(raw?.room_join ?? '0'),
+  };
+}
+
+/**
+ * Fetch every entrant's breakdown hash in a single round trip.
+ *
+ * `HGETALL` has no multi-key form, so the reads are pipelined rather than merged
+ * into one command; a missing or errored hash is simply left out of the map and
+ * read back as zeroes, exactly as a hash that has expired used to be.
+ */
+async function fetchBreakdowns(
+  key: string,
+  userIds: string[],
+): Promise<Map<string, Record<string, string>>> {
+  const out = new Map<string, Record<string, string>>();
+  if (userIds.length === 0) return out;
+
+  const pipeline = redis.pipeline();
+  for (const userId of userIds) pipeline.hgetall(`${key}:breakdown:${userId}`);
+  const replies = await pipeline.exec();
+
+  replies?.forEach(([err, value], i) => {
+    if (err || !value) return;
+    out.set(userIds[i], value as Record<string, string>);
+  });
+  return out;
+}
+
+/**
+ * Fetch the display profile of every entrant in a single query.
+ *
+ * Read-routed: the ranking itself comes from Redis, and this only puts names and
+ * avatars on it. A row the replica has not seen yet reads as a null username, which
+ * is the same thing this already returns for a user whose profile row is missing.
+ */
+async function fetchProfiles(userIds: string[]): Promise<Map<string, ProfileRow>> {
+  const out = new Map<string, ProfileRow>();
+  if (userIds.length === 0) return out;
+
+  const { data } = await supabaseRead
+    .from('users')
+    .select('id, username, display_name, avatar_url')
+    .in('id', userIds);
+
+  for (const row of (data ?? []) as ProfileRow[]) out.set(row.id, row);
+  return out;
+}
+
 /**
  * Get the weekly leaderboard for a college.
  *
@@ -120,40 +184,33 @@ export async function getLeaderboard(
     const results = await redis.zrevrange(key, 0, limit - 1, 'WITHSCORES');
     if (results.length === 0) return [];
 
-    const entries: CollegeLeaderboardEntry[] = [];
-
+    const ranked: Array<{ userId: string; score: number }> = [];
     for (let i = 0; i < results.length; i += 2) {
-      const userId = results[i];
-      const score = parseFloat(results[i + 1]);
-
-      // Get breakdown
-      const breakdownKey = `${key}:breakdown:${userId}`;
-      const breakdownRaw = await redis.hgetall(breakdownKey);
-
-      // Fetch user info
-      const { data: user } = await supabase
-        .from('users')
-        .select('username, display_name, avatar_url')
-        .eq('id', userId)
-        .single();
-
-      entries.push({
-        rank: i / 2 + 1,
-        user_id: userId,
-        username: user?.username ?? null,
-        display_name: user?.display_name ?? null,
-        avatar_url: user?.avatar_url ?? null,
-        score,
-        breakdown: {
-          room_create: parseInt(breakdownRaw?.room_create ?? '0'),
-          contribution_approved: parseInt(breakdownRaw?.contribution_approved ?? '0'),
-          execution_run: parseInt(breakdownRaw?.execution_run ?? '0'),
-          room_join: parseInt(breakdownRaw?.room_join ?? '0'),
-        },
-      });
+      ranked.push({ userId: results[i], score: parseFloat(results[i + 1]) });
     }
+    const userIds = ranked.map((r) => r.userId);
 
-    return entries;
+    // One pipelined round trip for the breakdowns and one query for the profiles,
+    // both at once. This loop used to await a `HGETALL` and a single-row Supabase
+    // select per entrant, so rendering a full 50-place board cost 50 Redis round
+    // trips and 50 HTTP requests, serially, before the first row could be sent.
+    const [breakdowns, profiles] = await Promise.all([
+      fetchBreakdowns(key, userIds),
+      fetchProfiles(userIds),
+    ]);
+
+    return ranked.map((entry, rank) => {
+      const profile = profiles.get(entry.userId);
+      return {
+        rank: rank + 1,
+        user_id: entry.userId,
+        username: profile?.username ?? null,
+        display_name: profile?.display_name ?? null,
+        avatar_url: profile?.avatar_url ?? null,
+        score: entry.score,
+        breakdown: readBreakdown(breakdowns.get(entry.userId)),
+      };
+    });
   } catch (err) {
     logger.error('Failed to get leaderboard', {
       error: (err as Error).message,
@@ -182,7 +239,8 @@ export async function getUserRank(
     const breakdownKey = `${key}:breakdown:${userId}`;
     const breakdownRaw = await redis.hgetall(breakdownKey);
 
-    const { data: user } = await supabase
+    // Same display-only hydration as `fetchProfiles`, for a single entrant.
+    const { data: user } = await supabaseRead
       .from('users')
       .select('username, display_name, avatar_url')
       .eq('id', userId)
@@ -195,12 +253,7 @@ export async function getUserRank(
       display_name: user?.display_name ?? null,
       avatar_url: user?.avatar_url ?? null,
       score: parseFloat(score),
-      breakdown: {
-        room_create: parseInt(breakdownRaw?.room_create ?? '0'),
-        contribution_approved: parseInt(breakdownRaw?.contribution_approved ?? '0'),
-        execution_run: parseInt(breakdownRaw?.execution_run ?? '0'),
-        room_join: parseInt(breakdownRaw?.room_join ?? '0'),
-      },
+      breakdown: readBreakdown(breakdownRaw),
     };
   } catch (err) {
     logger.error('Failed to get user rank', {

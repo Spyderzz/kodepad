@@ -11,17 +11,39 @@
  */
 import { Router } from 'express';
 import { requireAuth, requireAdmin } from '../middleware/auth.js';
+import { rateLimit } from '../middleware/rateLimit.js';
+import { config } from '../lib/config.js';
 import { logger } from '../lib/logger.js';
 import * as collegeService from '../services/college.js';
 import { supabase } from '../services/supabase.js';
 
 const router = Router();
 
+// OTP request and confirm are the two abuse-sensitive flows here: one sprays
+// email, the other brute-forces a six-digit code. Both fail closed — if the
+// counter is unavailable we would rather return 503 than serve unbounded
+// attempts. The separate buckets stop confirm attempts from consuming the
+// request budget and vice versa.
+const otpRequestLimit = rateLimit({
+  bucket: 'college:otp-request',
+  max_requests: config.rate_limit.sensitive_per_min,
+  fail_open: false,
+});
+const otpConfirmLimit = rateLimit({
+  bucket: 'college:otp-confirm',
+  max_requests: config.rate_limit.sensitive_per_min,
+  fail_open: false,
+});
+const registerLimit = rateLimit({
+  bucket: 'college:register',
+  max_requests: config.rate_limit.sensitive_per_min,
+});
+
 /**
  * POST /api/v1/colleges/verify/request
  * Send an OTP to a .edu email address.
  */
-router.post('/verify/request', requireAuth, async (req, res, next) => {
+router.post('/verify/request', requireAuth, otpRequestLimit, async (req, res, next) => {
   try {
     const { email } = req.body ?? {};
     if (!email || typeof email !== 'string') {
@@ -64,7 +86,7 @@ router.post('/verify/request', requireAuth, async (req, res, next) => {
  * POST /api/v1/colleges/verify/confirm
  * Confirm an OTP code to verify college affiliation.
  */
-router.post('/verify/confirm', requireAuth, async (req, res, next) => {
+router.post('/verify/confirm', requireAuth, otpConfirmLimit, async (req, res, next) => {
   try {
     const { email, code } = req.body ?? {};
     if (!email || !code) {
@@ -136,7 +158,7 @@ router.get('/verify/status', requireAuth, async (req, res, next) => {
  * POST /api/v1/colleges/register
  * Institution-initiated registration via DNS TXT record verification.
  */
-router.post('/register', requireAuth, async (req, res, next) => {
+router.post('/register', requireAuth, registerLimit, async (req, res, next) => {
   try {
     const { domain, name, email } = req.body ?? {};
 

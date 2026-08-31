@@ -19,6 +19,35 @@ interface UseAwarenessReturn {
   localClientId: number;
 }
 
+/** Position equality for a cursor or selection endpoint pair. */
+function samePlacement(
+  a: RemoteUser['cursor'] | undefined,
+  b: RemoteUser['cursor'] | undefined,
+): boolean {
+  if (!a || !b) return !a === !b;
+  return (
+    a.anchor.line === b.anchor.line &&
+    a.anchor.ch === b.anchor.ch &&
+    a.head.line === b.head.line &&
+    a.head.ch === b.head.ch
+  );
+}
+
+/** Whether two remote-user lists are indistinguishable to a renderer. */
+function sameUsers(a: RemoteUser[], b: RemoteUser[]): boolean {
+  if (a.length !== b.length) return false;
+  return a.every((user, i) => {
+    const other = b[i];
+    return (
+      user.id === other.id &&
+      user.name === other.name &&
+      user.color === other.color &&
+      samePlacement(user.cursor, other.cursor) &&
+      samePlacement(user.selection, other.selection)
+    );
+  });
+}
+
 export function useAwareness(
   awareness: WebsocketProvider['awareness'] | null | undefined,
 ): UseAwarenessReturn {
@@ -58,7 +87,10 @@ export function useAwareness(
       });
     });
 
-    setRemoteUsers(users);
+    // Awareness fires on every local cursor move too, so a solo session used to
+    // re-render the whole page on each keystroke with an identical list. Publish a
+    // new array only when something a consumer can see has actually changed.
+    setRemoteUsers((prev) => (sameUsers(prev, users) ? prev : users));
   }, [awareness]);
 
   useEffect(() => {

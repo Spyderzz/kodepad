@@ -200,6 +200,12 @@ router.post(
         return;
       }
 
+      // BUG-017 fix: verify ownership at the route level
+      if (room.owner_id !== dbUserId) {
+        res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Only the room owner can start a challenge' } });
+        return;
+      }
+
       const result = await challengeService.startChallenge(room.id, dbUserId);
       if (!result.success) {
         res.status(400).json({ success: false, error: { code: 'START_FAILED', message: result.message } });
@@ -228,6 +234,12 @@ router.post(
 
       if (!dbUserId || !room) {
         res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Not found' } });
+        return;
+      }
+
+      // BUG-017 fix: verify ownership at the route level
+      if (room.owner_id !== dbUserId) {
+        res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Only the room owner can end a challenge' } });
         return;
       }
 

@@ -24,7 +24,7 @@ npm install
 cp .env.example .env
 # Edit .env with your Clerk, Supabase, Judge0, and Groq credentials
 
-# 3. Start infrastructure (PostgreSQL + Redis)
+# 3. Start infrastructure (PostgreSQL + PgBouncer + Redis)
 docker compose up -d
 
 # 4. (Optional) Start Judge0 CE for code execution
@@ -36,6 +36,27 @@ npm run dev
 
 The server runs on `http://localhost:3001` and the client on `http://localhost:5173`.
 
+### Optional scaling settings
+
+Four groups of environment variables are empty by default and change nothing until you
+fill them in. Each is documented inline in `.env.example`.
+
+| Variable | Effect when set |
+|----------|-----------------|
+| `SPACES_CDN_URL` | Serves public recording playback from a CDN edge. Segment URLs for a public room are signed against a fixed 15-minute window, so every viewer in that window receives the same URL and only the first request reaches Spaces. Private rooms are never routed through the edge, and objects stay private either way. |
+| `SUPABASE_READ_URL` | Sends the lag-tolerant reads — discovery feed, language list, leaderboard display names — to a read replica. Authorization checks, read-after-write paths and webhook sync always use `SUPABASE_URL`. |
+| `DATABASE_POOL_URL` | Enables the direct-SQL surface through a transaction-mode pooler. Nothing on the request path uses it: the application talks to Postgres over PostgREST. `docker compose up -d` starts a PgBouncer in transaction mode on `localhost:6432` in front of the local Postgres, so `postgresql://kodepad:kodepad_dev@localhost:6432/kodepad` is a working value in development. |
+| `DATABASE_POOL_MAX` and friends | Size and timeouts for that pool. The query timeout is applied by the driver rather than as a `statement_timeout` startup parameter, which a pooler would refuse. |
+
+`DATABASE_URL` is separate and is used only by `npm run migrate`. It needs the direct or
+session-mode endpoint (port 5432): the runner holds a session-scoped advisory lock and
+wraps each migration in a transaction, and transaction pooling breaks both. Point it at a
+pooler and the runner refuses to start unless you pass `npm run migrate -- --allow-pooler`.
+
+`GET /health` reports both additions — `dependencies.supabase_read` is `primary` or
+`replica`, and `dependencies.postgres_pool` is `not_configured`, `ok` or `unhealthy`. Only
+a configured-but-failing pool makes the endpoint unhealthy.
+
 ### Project Structure
 
 ```
@@ -45,7 +66,7 @@ kodepad/
 │   └── server/          # Express 4.21 + TypeScript
 ├── packages/
 │   └── shared/          # Shared type definitions
-├── docker-compose.yml   # PostgreSQL + Redis
+├── docker-compose.yml   # PostgreSQL + PgBouncer + Redis
 ├── docker-compose.judge0.yml  # Judge0 CE (isolated)
 └── ecosystem.config.cjs # PM2 production config
 ```

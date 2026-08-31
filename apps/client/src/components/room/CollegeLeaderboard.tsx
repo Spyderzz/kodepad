@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { apiGet } from '../../services/api.js';
 
 interface LeaderboardEntry {
@@ -21,6 +21,18 @@ interface CollegeLeaderboardProps {
   _currentUserId?: string;
 }
 
+/** Which week each tab asks for, as an offset in weeks from the current one. */
+const TAB_OFFSET = { current: 0, previous: -1 } as const;
+
+type WeekTab = keyof typeof TAB_OFFSET;
+
+/**
+ * The `YYYY-WW` key a week's scores are stored under, `offset` weeks from now.
+ *
+ * The arithmetic deliberately mirrors `currentWeek` in the server's
+ * `collegeCommunity.ts` rather than computing a strict ISO-8601 week: the string
+ * is a Redis key, so agreeing with the writer matters more than being canonical.
+ */
 function getWeekString(offset: number = 0): string {
   const now = new Date();
   now.setUTCDate(now.getUTCDate() + offset * 7);
@@ -41,50 +53,104 @@ function getActivityLabel(type: string): string {
   }
 }
 
+/**
+ * The week switcher, shared by every state of the panel.
+ *
+ * The empty state used to render no tabs at all, so a user who picked a week their
+ * college had no activity in had no way back to the other one, and the loading
+ * state drew a hardcoded pair that always highlighted "This Week".
+ */
+function WeekTabs({ activeTab, onSelect }: { activeTab: WeekTab; onSelect: (tab: WeekTab) => void }) {
+  return (
+    <div className="flex gap-2">
+      {(Object.keys(TAB_OFFSET) as WeekTab[]).map((tab) => (
+        <button
+          key={tab}
+          type="button"
+          aria-pressed={activeTab === tab}
+          className={`px-3 py-1 text-sm rounded-lg transition-colors ${
+            activeTab === tab
+              ? 'bg-accent-600 text-white'
+              : 'bg-surface-200 dark:bg-surface-700 text-surface-600 dark:text-surface-300 hover:bg-surface-300 dark:hover:bg-surface-600'
+          }`}
+          onClick={() => onSelect(tab)}
+        >
+          {tab === 'current' ? 'This Week' : 'Previous Week'}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** The heading and week switcher every state of the panel shows. */
+function LeaderboardHeader({ activeTab, onSelect }: { activeTab: WeekTab; onSelect: (tab: WeekTab) => void }) {
+  return (
+    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-4">
+      <h2 className="text-xl font-semibold text-surface-900 dark:text-surface-100">Weekly Leaderboard</h2>
+      <WeekTabs activeTab={activeTab} onSelect={onSelect} />
+    </div>
+  );
+}
+
 export function CollegeLeaderboard({ collegeId, _currentUserId }: CollegeLeaderboardProps) {
   const [entries, setEntries] = useState<LeaderboardEntry[]>([]);
   const [userRank, setUserRank] = useState<LeaderboardEntry | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'current' | 'previous'>('current');
+  const [activeTab, setActiveTab] = useState<WeekTab>('current');
 
-  const fetchLeaderboard = async (week: string) => {
-    setLoading(true);
-    setError(null);
+  // The tab is the only thing that chooses a week, so deriving the key here is
+  // what keeps the fetch, the retry button and the empty-state copy in agreement.
+  const week = useMemo(() => getWeekString(TAB_OFFSET[activeTab]), [activeTab]);
 
-    try {
-      const params = new URLSearchParams({ week, limit: '50' });
-      const [entriesData, myRank] = await Promise.all([
-        apiGet<LeaderboardEntry[]>(`/colleges/${collegeId}/leaderboard?${params}`),
-        apiGet<LeaderboardEntry | null>(`/colleges/${collegeId}/leaderboard/me?${params}`),
-      ]);
+  // Two quick tab switches leave two requests in flight; only the newest may write
+  // to state, or the slower older week lands on top of the one on screen.
+  const latestRequest = useRef(0);
 
-      setEntries(entriesData);
-      if (myRank) setUserRank(myRank);
-    } catch (err) {
-      setError('Failed to load leaderboard');
-      // eslint-disable-next-line no-console
-      console.error('Leaderboard fetch error:', err);
-    } finally {
-      setLoading(false);
-    }
-  };
+  const fetchLeaderboard = useCallback(
+    async (weekStr: string) => {
+      const request = latestRequest.current + 1;
+      latestRequest.current = request;
+
+      setLoading(true);
+      setError(null);
+
+      try {
+        const params = new URLSearchParams({ week: weekStr, limit: '50' });
+        const [entriesData, myRank] = await Promise.all([
+          apiGet<LeaderboardEntry[]>(`/colleges/${collegeId}/leaderboard?${params}`),
+          apiGet<LeaderboardEntry | null>(`/colleges/${collegeId}/leaderboard/me?${params}`),
+        ]);
+
+        if (latestRequest.current !== request) return;
+
+        setEntries(entriesData);
+        // Assigning only when a rank came back left the previous week's card sitting
+        // above the new week's table, crediting the wrong week's points.
+        setUserRank(myRank ?? null);
+      } catch (err) {
+        if (latestRequest.current !== request) return;
+        setError('Failed to load leaderboard');
+        // eslint-disable-next-line no-console
+        console.error('Leaderboard fetch error:', err);
+      } finally {
+        if (latestRequest.current === request) setLoading(false);
+      }
+    },
+    [collegeId],
+  );
 
   useEffect(() => {
-    fetchLeaderboard(getWeekString());
-  }, [collegeId, activeTab]);
+    // This asked for `getWeekString()` whatever the tab was, so "Previous Week"
+    // moved the highlight and then refetched the current week.
+    fetchLeaderboard(week);
+  }, [fetchLeaderboard, week]);
 
   // ─── Loading State ──────────────────────────────────────────
   if (loading) {
     return (
       <div className="space-y-4">
-        <div className="flex items-center justify-between mb-4">
-          <h2 className="text-xl font-semibold text-surface-900 dark:text-surface-100">Weekly Leaderboard</h2>
-          <div className="flex gap-2">
-            <button className="px-3 py-1 text-sm rounded-lg bg-accent-600 text-white">This Week</button>
-            <button className="px-3 py-1 text-sm rounded-lg bg-surface-200 dark:bg-surface-700 text-surface-600 dark:text-surface-300">Previous Week</button>
-          </div>
-        </div>
+        <LeaderboardHeader activeTab={activeTab} onSelect={setActiveTab} />
         {[...Array(5)].map((_, i) => (
           <div key={i} className="animate-pulse">
             <div className="flex items-center gap-4 p-4 bg-surface-100 dark:bg-surface-800 rounded-lg">
@@ -104,14 +170,18 @@ export function CollegeLeaderboard({ collegeId, _currentUserId }: CollegeLeaderb
   // ─── Error State ────────────────────────────────────────────
   if (error) {
     return (
-      <div className="text-center py-8">
-        <p className="text-error mb-4">{error}</p>
-        <button
-          className="px-4 py-2 bg-accent-600 text-white rounded-lg hover:bg-accent-700 transition-colors"
-          onClick={() => fetchLeaderboard(getWeekString())}
-        >
-          Retry
-        </button>
+      <div className="space-y-4">
+        <LeaderboardHeader activeTab={activeTab} onSelect={setActiveTab} />
+        <div className="text-center py-8">
+          <p className="text-error mb-4">{error}</p>
+          <button
+            type="button"
+            className="px-4 py-2 bg-accent-600 text-white rounded-lg hover:bg-accent-700 transition-colors"
+            onClick={() => fetchLeaderboard(week)}
+          >
+            Retry
+          </button>
+        </div>
       </div>
     );
   }
@@ -119,10 +189,15 @@ export function CollegeLeaderboard({ collegeId, _currentUserId }: CollegeLeaderb
   // ─── Empty State ────────────────────────────────────────────
   if (entries.length === 0) {
     return (
-      <div className="text-center py-12 text-surface-400">
-        <div className="text-4xl mb-2">🏆</div>
-        <p className="text-lg font-medium text-surface-300 dark:text-surface-400">No activity this week</p>
-        <p className="text-sm mt-1">Be the first to code in your college rooms!</p>
+      <div className="space-y-4">
+        <LeaderboardHeader activeTab={activeTab} onSelect={setActiveTab} />
+        <div className="text-center py-12 text-surface-400">
+          <div className="text-4xl mb-2">🏆</div>
+          <p className="text-lg font-medium text-surface-300 dark:text-surface-400">
+            {activeTab === 'previous' ? 'No activity last week' : 'No activity this week'}
+          </p>
+          <p className="text-sm mt-1">Be the first to code in your college rooms!</p>
+        </div>
       </div>
     );
   }
@@ -130,31 +205,7 @@ export function CollegeLeaderboard({ collegeId, _currentUserId }: CollegeLeaderb
   // ─── Leaderboard ────────────────────────────────────────────
   return (
     <div className="space-y-4">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-4">
-        <h2 className="text-xl font-semibold text-surface-900 dark:text-surface-100">Weekly Leaderboard</h2>
-        <div className="flex gap-2">
-          <button
-            className={`px-3 py-1 text-sm rounded-lg transition-colors ${
-              activeTab === 'current'
-                ? 'bg-accent-600 text-white'
-                : 'bg-surface-200 dark:bg-surface-700 text-surface-600 dark:text-surface-300 hover:bg-surface-300 dark:hover:bg-surface-600'
-            }`}
-            onClick={() => setActiveTab('current')}
-          >
-            This Week
-          </button>
-          <button
-            className={`px-3 py-1 text-sm rounded-lg transition-colors ${
-              activeTab === 'previous'
-                ? 'bg-accent-600 text-white'
-                : 'bg-surface-200 dark:bg-surface-700 text-surface-600 dark:text-surface-300 hover:bg-surface-300 dark:hover:bg-surface-600'
-            }`}
-            onClick={() => setActiveTab('previous')}
-          >
-            Previous Week
-          </button>
-        </div>
-      </div>
+      <LeaderboardHeader activeTab={activeTab} onSelect={setActiveTab} />
 
       {/* ── Your Rank ──────────────────────────────────────── */}
       {userRank && (

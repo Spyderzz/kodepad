@@ -20,6 +20,24 @@ import { logger } from '../lib/logger.js';
 
 const shadowDocs = new Map<string, Y.Doc>();
 
+/** Ref-count of active WS connections per requestId. */
+const shadowRefCounts = new Map<string, number>();
+
+/**
+ * Clean up a shadow doc from the in-memory maps.
+ * Called externally (e.g. on reject/merge) and internally when ref count drops to 0.
+ */
+export function cleanupShadowDoc(requestId: string): void {
+  const doc = shadowDocs.get(requestId);
+  if (doc) {
+    doc.destroy();
+    shadowDocs.delete(requestId);
+    shadowRefCounts.delete(requestId);
+    yDocsMap.delete(requestId);
+    logger.debug('Shadow doc cleaned up', { request_id: requestId });
+  }
+}
+
 /**
  * Handle a WebSocket connection for shadow doc editing.
  */
@@ -68,7 +86,8 @@ export async function handleShadowConnection(
       return;
     }
 
-    if (request.status !== 'approved' && request.status !== 'merged') {
+    // BUG-014 fix: only allow 'approved' status — 'merged' docs are already consumed
+    if (request.status !== 'approved') {
       ws.close(4003, 'Contribution request is not active');
       return;
     }
@@ -104,14 +123,28 @@ export async function handleShadowConnection(
     // Register with y-websocket docs map so setupWSConnection uses our shadowDoc
     yDocsMap.set(requestId, shadowDoc);
 
-    // Setup WS connection with the shadow doc
+    // BUG-026 fix: pass docName explicitly so y-websocket finds the correct doc
+    // in its internal map rather than deriving a name from the URL path.
     const wsConn = ws as unknown as Parameters<typeof setupWSConnection>[0];
-    setupWSConnection(wsConn, req, { gc: true });
+    setupWSConnection(wsConn, req, { docName: requestId, gc: true });
+
+    // BUG-019 fix: ref-count active clients so the shadow doc is cleaned up
+    // when no clients remain, preventing unbounded memory growth.
+    shadowRefCounts.set(requestId, (shadowRefCounts.get(requestId) ?? 0) + 1);
 
     ws.on('close', () => {
-      // Don't destroy the shadow doc — it persists in Redis
-      // Only clean up if no more clients (could track ref count)
-      logger.debug('Shadow WS disconnected', { request_id: requestId, user: username });
+      const count = (shadowRefCounts.get(requestId) ?? 1) - 1;
+      if (count <= 0) {
+        // Last client disconnected — clean up the in-memory shadow doc.
+        // The authoritative state is still in Redis.
+        shadowDocs.delete(requestId);
+        shadowRefCounts.delete(requestId);
+        yDocsMap.delete(requestId);
+        logger.debug('Shadow doc evicted (no clients)', { request_id: requestId });
+      } else {
+        shadowRefCounts.set(requestId, count);
+      }
+      logger.debug('Shadow WS disconnected', { request_id: requestId, user: username, remaining: count });
     });
 
     logger.info('Shadow WS connected', { request_id: requestId, room: roomNanoid, user: username });
@@ -120,3 +153,4 @@ export async function handleShadowConnection(
     ws.close(5000, 'Internal error');
   }
 }
+

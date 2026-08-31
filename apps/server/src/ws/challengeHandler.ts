@@ -57,6 +57,11 @@ async function validateChallengeAccess(
             .eq('user_id', user.id)
             .maybeSingle();
           role = member?.role ?? 'spectator';
+          // rooms.owner_id is the authority on who runs the interview. A
+          // room_members row is written when the owner joins, but the owner can
+          // open the interviewer view before that happens, and their membership
+          // row could carry a stale role — so ownership is not inferred from it.
+          if (room.owner_id === user.id) role = 'owner';
         }
       }
     }
@@ -98,7 +103,22 @@ export async function handleChallengeConnection(
       return;
     }
 
-    const { roomId, userId } = access;
+    const { roomId, userId, role } = access;
+
+    // `candidateId` opens someone else's private challenge doc. Only the
+    // interviewer may do that: without this check any participant or spectator
+    // could pass another candidate's id and read — or edit — their answers live.
+    if (candidateId && candidateId !== userId && role !== 'owner') {
+      logger.warn('Rejected cross-candidate challenge doc access', {
+        room: roomNanoid,
+        userId,
+        candidateId,
+        role,
+      });
+      ws.close(4003, 'Forbidden');
+      return;
+    }
+
     const docKey = resolveDocKey(roomNanoid, userId, candidateId);
 
     // Interviewer with no candidate selected: keep connection open as a control channel

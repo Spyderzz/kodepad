@@ -8,7 +8,7 @@ export const redis = new Redis(config.redis.url, {
     if (times > 5) return null;
     return Math.min(times * 200, 3000);
   },
-  lazyConnect: true,
+  lazyConnect: false,
 });
 
 redis.on('error', (err) => {

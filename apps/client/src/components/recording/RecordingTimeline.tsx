@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, memo } from 'react';
 import { useRecording } from '../../hooks/useRecording';
 
 interface RecordingTimelineProps {
@@ -6,7 +6,7 @@ interface RecordingTimelineProps {
   onTimeChange?: (timestamp: number) => void;
 }
 
-export function RecordingTimeline({ roomNanoid, onTimeChange }: RecordingTimelineProps) {
+function RecordingTimelineImpl({ roomNanoid, onTimeChange }: RecordingTimelineProps) {
   const {
     segments,
     meta,
@@ -21,6 +21,12 @@ export function RecordingTimeline({ roomNanoid, onTimeChange }: RecordingTimelin
     setPlaybackSpeed,
     setPlaybackProgress,
   } = useRecording(roomNanoid);
+
+  // The playback loop reads the callback through a ref. As a dependency it tore
+  // the animation down and rebuilt it on every parent render, which for a parent
+  // that re-renders while the user types meant a restart per keystroke.
+  const onTimeChangeRef = useRef(onTimeChange);
+  onTimeChangeRef.current = onTimeChange;
 
   const [currentTime, setCurrentTime] = useState<number>(0);
   const [duration, setDuration] = useState<number>(meta?.duration_ms ?? 0);
@@ -47,7 +53,7 @@ export function RecordingTimeline({ roomNanoid, onTimeChange }: RecordingTimelin
           setIsPlaying(false);
           return duration;
         }
-        onTimeChange?.(next);
+        onTimeChangeRef.current?.(next);
         setPlaybackProgress(next / duration);
         return next;
       });
@@ -58,7 +64,7 @@ export function RecordingTimeline({ roomNanoid, onTimeChange }: RecordingTimelin
     return () => {
       if (animationRef.current) cancelAnimationFrame(animationRef.current);
     };
-  }, [isPlaying, playbackSpeed, duration, onTimeChange, setIsPlaying, setPlaybackProgress]);
+  }, [isPlaying, playbackSpeed, duration, setIsPlaying, setPlaybackProgress]);
 
   // Slider change → scrub to time window
   const handleScrub = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -173,3 +179,10 @@ function formatTime(ms: number): string {
   const h = Math.floor(m / 60);
   return `${h > 0 ? h + ':' : ''}${String(m % 60).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 }
+
+/**
+ * Memoised: the timeline owns a request-animation-frame loop and a segment fetch,
+ * neither of which should be disturbed because an unrelated part of the page
+ * re-rendered.
+ */
+export const RecordingTimeline = memo(RecordingTimelineImpl);

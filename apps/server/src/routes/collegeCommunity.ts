@@ -12,13 +12,18 @@
  * DELETE /api/v1/colleges/:id/events/:eventId/register    — Cancel registration (member)
  */
 import { Router } from 'express';
-import { requireAuth } from '../middleware/auth.js';
+import type { Request } from 'express';
+import { requireAuth, type AuthRequest } from '../middleware/auth.js';
 import { requireCollegeAdmin } from '../middleware/collegeAdmin.js';
 import { logger } from '../lib/logger.js';
 import * as collegeCommunityService from '../services/collegeCommunity.js';
 import { supabase } from '../services/supabase.js';
 
 const router = Router();
+
+function getClerkId(req: Request): string | undefined {
+  return ((req as unknown as Record<string, unknown>).user as { sub?: string } | undefined)?.sub;
+}
 
 /**
  * GET /api/v1/colleges/:id/leaderboard
@@ -27,8 +32,7 @@ const router = Router();
  */
 router.get('/:id/leaderboard', requireAuth, async (req, res, next) => {
   try {
-    const reqAny = req as any;
-    const clerkId = reqAny.user?.sub;
+    const clerkId = getClerkId(req);
     const collegeId = req.params.id as string;
     const week = req.query.week as string | undefined;
     const limit = Math.min(parseInt(req.query.limit as string) || 50, 100);
@@ -76,8 +80,7 @@ router.get('/:id/leaderboard', requireAuth, async (req, res, next) => {
  */
 router.get('/:id/leaderboard/me', requireAuth, async (req, res, next) => {
   try {
-    const reqAny = req as any;
-    const clerkId = reqAny.user?.sub;
+    const clerkId = getClerkId(req);
     const collegeId = req.params.id as string;
     const week = req.query.week as string | undefined;
 
@@ -123,8 +126,7 @@ router.get('/:id/leaderboard/me', requireAuth, async (req, res, next) => {
  */
 router.get('/:id/events', requireAuth, async (req, res, next) => {
   try {
-    const reqAny = req as any;
-    const clerkId = reqAny.user?.sub;
+    const clerkId = getClerkId(req);
     const collegeId = req.params.id as string;
 
     if (!clerkId) {
@@ -176,8 +178,7 @@ router.get('/:id/events', requireAuth, async (req, res, next) => {
  */
 router.get('/:id/events/:eventId', requireAuth, async (req, res, next) => {
   try {
-    const reqAny = req as any;
-    const clerkId = reqAny.user?.sub;
+    const clerkId = getClerkId(req);
     const collegeId = req.params.id as string;
     const eventId = req.params.eventId as string;
 
@@ -247,8 +248,7 @@ router.get('/:id/events/:eventId', requireAuth, async (req, res, next) => {
  */
 router.post('/:id/events', requireAuth, requireCollegeAdmin('id'), async (req, res, next) => {
   try {
-    const reqAny = req as any;
-    const clerkId = reqAny.user?.sub;
+    const clerkId = getClerkId(req);
     const collegeId = req.params.id as string;
 
     const { data: user } = await supabase
@@ -280,7 +280,22 @@ router.post('/:id/events', requireAuth, requireCollegeAdmin('id'), async (req, r
  */
 router.put('/:id/events/:eventId', requireAuth, requireCollegeAdmin('id'), async (req, res, next) => {
   try {
+    const collegeId = req.params.id as string;
     const eventId = req.params.eventId as string;
+
+    // BUG-018 fix: verify the event belongs to this college before updating
+    const { data: event } = await supabase
+      .from('college_events')
+      .select('id')
+      .eq('id', eventId)
+      .eq('college_id', collegeId)
+      .maybeSingle();
+
+    if (!event) {
+      res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Event not found in this college' } });
+      return;
+    }
+
     const result = await collegeCommunityService.updateEvent(eventId, req.body);
     if (!result.success) {
       res.status(400).json({ success: false, error: { code: 'UPDATE_FAILED', message: result.message } });
@@ -298,7 +313,22 @@ router.put('/:id/events/:eventId', requireAuth, requireCollegeAdmin('id'), async
  */
 router.delete('/:id/events/:eventId', requireAuth, requireCollegeAdmin('id'), async (req, res, next) => {
   try {
+    const collegeId = req.params.id as string;
     const eventId = req.params.eventId as string;
+
+    // BUG-018 fix: verify the event belongs to this college before deleting
+    const { data: event } = await supabase
+      .from('college_events')
+      .select('id')
+      .eq('id', eventId)
+      .eq('college_id', collegeId)
+      .maybeSingle();
+
+    if (!event) {
+      res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Event not found in this college' } });
+      return;
+    }
+
     const result = await collegeCommunityService.deleteEvent(eventId);
     if (!result.success) {
       res.status(400).json({ success: false, error: { code: 'DELETE_FAILED', message: result.message } });
@@ -316,8 +346,7 @@ router.delete('/:id/events/:eventId', requireAuth, requireCollegeAdmin('id'), as
  */
 router.post('/:id/events/:eventId/register', requireAuth, async (req, res, next) => {
   try {
-    const reqAny = req as any;
-    const clerkId = reqAny.user?.sub;
+    const clerkId = getClerkId(req);
     const collegeId = req.params.id as string;
     const eventId = req.params.eventId as string;
 
@@ -367,8 +396,7 @@ router.post('/:id/events/:eventId/register', requireAuth, async (req, res, next)
  */
 router.delete('/:id/events/:eventId/register', requireAuth, async (req, res, next) => {
   try {
-    const reqAny = req as any;
-    const clerkId = reqAny.user?.sub;
+    const clerkId = getClerkId(req);
     const collegeId = req.params.id as string;
     const eventId = req.params.eventId as string;
 

@@ -5,8 +5,10 @@
  */
 import { supabase } from './supabase.js';
 import { logger } from '../lib/logger.js';
-import { submitCode, getSubmission } from './judge0.js';
+import { executeCode } from './judge0.js';
+import { SUPPORTED_LANGUAGES } from '@kodepad/shared';
 import type {
+  SupportedLanguage,
   ChallengeQuestion,
   TestCase,
   ChallengeSession,
@@ -19,13 +21,43 @@ import type {
 
 // ─── Test Runner ──────────────────────────────────────────────────
 
+const DEFAULT_LANGUAGE: SupportedLanguage = 'python';
+
+/**
+ * Resolve the Judge0 language for a challenge room.
+ *
+ * `rooms.language` is free-form TEXT with a 'python' default, so a room can
+ * legitimately hold a value Judge0 has no runtime for. Rather than looking up
+ * `undefined` in JUDGE0_LANGUAGE_IDS and submitting a request with no language
+ * id, fall back to the column default and say so in the log.
+ */
+async function resolveRoomLanguage(roomId: string): Promise<SupportedLanguage> {
+  const { data: room } = await supabase
+    .from('rooms')
+    .select('language')
+    .eq('id', roomId)
+    .maybeSingle();
+
+  const language = room?.language as SupportedLanguage | undefined;
+  if (language && SUPPORTED_LANGUAGES.includes(language)) return language;
+
+  if (language) {
+    logger.warn('Challenge room has an unsupported language; falling back', {
+      roomId,
+      language,
+      fallback: DEFAULT_LANGUAGE,
+    });
+  }
+  return DEFAULT_LANGUAGE;
+}
+
 /**
  * Run code against test cases using Judge0.
  * Returns { passed, total, details }.
  */
 async function runTests(
   code: string,
-  language: string,
+  language: SupportedLanguage,
   testCases: TestCase[],
 ): Promise<{ passed: number; total: number; details: Array<{ testIndex: number; passed: boolean; actual: string; expected: string }> }> {
   if (!testCases || testCases.length === 0) {
@@ -38,23 +70,11 @@ async function runTests(
   for (let i = 0; i < testCases.length; i++) {
     const tc = testCases[i];
     try {
-      const token = await submitCode('python', code, tc.input);
-      // Poll for result
-      let result: { status: string; stdout: string | null; stderr: string | null; exit_code: number | null; time: string | null; memory: number | null } | null = null;
-      const maxAttempts = 30;
-      let attempts = 0;
-
-      while (attempts < maxAttempts) {
-        result = await getSubmission(token);
-        if (result !== null) break;
-        attempts++;
-        await new Promise((r) => setTimeout(r, 1000));
-      }
-
-      if (!result) {
-        details.push({ testIndex: i, passed: false, actual: '', expected: tc.expected_output });
-        continue;
-      }
+      // `executeCode` holds the Judge0 request open until the sandbox exits. This
+      // was a submit plus up to 30 one-second polls per test case, so a five-case
+      // question could spend most of a minute in HTTP round trips after the code
+      // had already finished running.
+      const result = await executeCode(language, code, tc.input);
 
       const actual = (result.stdout ?? '').trim();
       const expected = (tc.expected_output ?? '').trim();
@@ -387,20 +407,47 @@ export async function submitAnswer(
 
   const { code, question_id } = data;
 
-  // Fetch question
-  const { data: question } = await supabase
+  // Fetch question. `room_id` lives on challenge_questions itself, so it is
+  // selected directly — the embed this used to ask for (`challenge_questions
+  // !inner(room_id)`) named the same table as the one being queried, which
+  // PostgREST cannot resolve, so the request errored and every submission was
+  // reported as 'Question not found'.
+  const { data: question, error: questionError } = await supabase
     .from('challenge_questions')
-    .select('*, challenge_questions!inner(room_id)')
+    .select('*')
     .eq('id', question_id)
-    .single();
+    .maybeSingle();
+
+  if (questionError) {
+    logger.error('Failed to load challenge question', {
+      sessionId,
+      question_id,
+      error: questionError.message,
+    });
+    return { success: false, message: 'Failed to load question' };
+  }
 
   if (!question) {
     return { success: false, message: 'Question not found' };
   }
 
+  // A session is scoped to one room, so a question from any other room is not
+  // answerable through it. `question_id` is caller-supplied, and without this
+  // check a candidate could submit against another room's question bank.
+  if (question.room_id !== session.room_id) {
+    logger.warn('Rejected cross-room challenge submission', {
+      sessionId,
+      userId,
+      question_id,
+      sessionRoomId: session.room_id,
+      questionRoomId: question.room_id,
+    });
+    return { success: false, message: 'Question not found' };
+  }
+
   // Run tests
   const testCases = (question.test_cases ?? []) as TestCase[];
-  const language = 'python'; // Could be per-room config
+  const language = await resolveRoomLanguage(session.room_id);
 
   const { passed, total, details } = await runTests(code, language, testCases);
 

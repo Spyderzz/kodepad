@@ -28,6 +28,26 @@ export interface RecordingSegment {
   compressedSize: number;
 }
 
+/** A `recording_segments` row as playback reads it. */
+export interface RecordingSegmentRow {
+  segment_index: number;
+  start_timestamp: string;
+  end_timestamp: string;
+  spaces_object_key: string;
+  update_count: number;
+  compressed_size_bytes: number;
+}
+
+/**
+ * A segment plus the short-lived URL the browser fetches it from directly.
+ * `download_url` is null when signing failed, in which case the client falls
+ * back to the `/api/v1/spaces/*` proxy for that segment.
+ */
+export interface PlaybackSegment extends RecordingSegmentRow {
+  download_url: string | null;
+  url_expires_at: string | null;
+}
+
 export interface RecordingMeta {
   totalSegments: number;
   totalUpdates: number;
@@ -40,11 +60,40 @@ export interface RecordingMeta {
 
 const KEYS = {
   buffer: (roomId: string) => `recording:${roomId}:buffer`,
+  // Staging list a flush drains into, so an in-flight upload cannot be clobbered
+  // by concurrent writes and a failed upload does not lose its batch.
+  flushing: (roomId: string) => `recording:${roomId}:flushing`,
   segmentIndex: (roomId: string) => `recording:${roomId}:segment_index`,
   active: (roomId: string) => `recording:${roomId}:active`,
 };
 
 const ACTIVE_TTL_SECONDS = 3600; // 1 hour
+
+/**
+ * Atomically claim the pending buffer for a flush.
+ *
+ * Reading the buffer with LRANGE and then deleting it is two round trips: any
+ * update recorded between them is deleted without ever being uploaded. This
+ * moves every entry onto a staging list and clears the buffer inside one Redis
+ * command, so a concurrent LPUSH either lands in the batch being claimed or
+ * stays in the buffer for the next flush.
+ *
+ * Entries left in staging by an earlier failed upload are returned again, so a
+ * failed flush retries its batch instead of dropping it. Order inside the list
+ * does not matter: the caller sorts by the recorded timestamp.
+ *
+ * KEYS[1] = buffer list, KEYS[2] = staging list. Returns the staging contents.
+ */
+const CLAIM_BUFFER_SCRIPT = `
+local pending = redis.call('LRANGE', KEYS[1], 0, -1)
+if #pending > 0 then
+  redis.call('DEL', KEYS[1])
+  for i = 1, #pending do
+    redis.call('RPUSH', KEYS[2], pending[i])
+  end
+end
+return redis.call('LRANGE', KEYS[2], 0, -1)
+`;
 
 // ─── Recording State ──────────────────────────────────────────────
 
@@ -110,11 +159,14 @@ export async function recordUpdate(roomId: string, update: Uint8Array, origin: Y
     origin: originB64,
   });
 
-  // Push to Redis list (LPUSH for O(1) prepend)
-  await redis.lpush(KEYS.buffer(roomId), record);
-
-  // Refresh active TTL
-  await redis.expire(KEYS.active(roomId), ACTIVE_TTL_SECONDS);
+  // Append and refresh the active marker in one round trip. Every keystroke
+  // reaches this path, so a second sequential await doubles the Redis traffic
+  // and the latency for no benefit.
+  await redis
+    .multi()
+    .lpush(KEYS.buffer(roomId), record)
+    .expire(KEYS.active(roomId), ACTIVE_TTL_SECONDS)
+    .exec();
 }
 
 /**
@@ -126,16 +178,14 @@ export async function flushRecordingBuffer(roomId: string): Promise<void> {
   if (!state) return;
 
   const bufferKey = KEYS.buffer(roomId);
+  const flushingKey = KEYS.flushing(roomId);
 
-  // Get all buffered updates
-  const records = await redis.lrange(bufferKey, 0, -1);
-  if (records.length === 0) {
+  // Claim the buffer atomically (see CLAIM_BUFFER_SCRIPT).
+  const records = (await redis.eval(CLAIM_BUFFER_SCRIPT, 2, bufferKey, flushingKey)) as string[];
+  if (!records || records.length === 0) {
     logger.debug('Recording flush: buffer empty', { roomId });
     return;
   }
-
-  // Clear buffer
-  await redis.del(bufferKey);
 
   // Parse updates from Redis buffer
   const parsed = records.map((r) => {
@@ -154,7 +204,12 @@ export async function flushRecordingBuffer(roomId: string): Promise<void> {
 
   const updates = parsed.filter((u): u is RecordingUpdate => u !== null);
 
-  if (updates.length === 0) return;
+  if (updates.length === 0) {
+    // Every claimed record was unparseable, so retrying cannot help. Drop the
+    // staged batch rather than re-reading it on every subsequent flush.
+    await redis.del(flushingKey);
+    return;
+  }
 
   // Sort by timestamp (using force-cast to handle Buffer→Uint8Array)
   updates.sort((a, b) => (a?.timestamp ?? 0) - (b?.timestamp ?? 0));
@@ -172,8 +227,13 @@ export async function flushRecordingBuffer(roomId: string): Promise<void> {
   }
   const segmentData = Buffer.concat(buffers);
 
-  // Upload to Spaces
+  // Upload to Spaces. A throw here leaves the batch in the staging list and the
+  // segment index unchanged, so the next flush retries the same segment.
   const { key, size } = await uploadRecordingSegment(state.roomId, state.segmentIndex, segmentData);
+
+  // The bytes are durable in Spaces now, so the staged copy can go. Re-uploading
+  // them would only overwrite the same object key.
+  await redis.del(flushingKey);
 
   // Persist segment index to Supabase
   const { error } = await supabase.from('recording_segments').upsert({
@@ -213,14 +273,7 @@ export async function getSegments(
   toTs?: number,
   limit: number = 100,
   offset: number = 0
-): Promise<Array<{
-  segment_index: number;
-  start_timestamp: string;
-  end_timestamp: string;
-  spaces_object_key: string;
-  update_count: number;
-  compressed_size_bytes: number;
-}>> {
+): Promise<RecordingSegmentRow[]> {
   let query = supabase
     .from('recording_segments')
     .select('segment_index, start_timestamp, end_timestamp, spaces_object_key, update_count, compressed_size_bytes')
@@ -286,6 +339,15 @@ export async function finalizeRecording(roomId: string): Promise<void> {
   // Final flush
   await flushRecordingBuffer(roomId);
 
+  // A non-empty staging list here means the last upload failed and nothing else
+  // will retry it, since the room is closing. Keep it visible in the log and
+  // give it a TTL so a permanently failing room cannot leak a list forever.
+  const stranded = await redis.llen(KEYS.flushing(roomId));
+  if (stranded > 0) {
+    logger.warn('Recording finalized with unflushed updates', { roomId, stranded });
+    await redis.expire(KEYS.flushing(roomId), ACTIVE_TTL_SECONDS);
+  }
+
   // Remove active marker
   await redis.del(KEYS.active(roomId));
 
@@ -310,7 +372,8 @@ export async function isRecordingActive(roomId: string): Promise<boolean> {
 
 // ─── Spaces Upload ────────────────────────────────────────────────
 
-import { S3Client } from '@aws-sdk/client-s3';
+import { S3Client, GetObjectCommand } from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { Upload } from '@aws-sdk/lib-storage';
 import { createGzip } from 'node:zlib';
 import { Readable } from 'node:stream';
@@ -354,4 +417,172 @@ async function uploadRecordingSegment(
   await upload.done();
 
   return { key, size: compressedSize };
+}
+
+// ─── Playback URLs ─────────────────────────────────────────
+
+/**
+ * How long a playback URL stays valid — long enough to scrub a whole session
+ * without re-fetching the segment list, short enough that a copied URL stops
+ * working before it is worth sharing.
+ */
+const PLAYBACK_URL_TTL_SECONDS = 900;
+
+/**
+ * The window a public room's playback URLs are aligned to.
+ *
+ * A presigned URL normally carries the exact instant it was signed, so two viewers
+ * of the same recording are handed two different URLs for the same bytes. A CDN keys
+ * its cache on the whole URL, query string included, which makes every request a
+ * miss and every miss an origin GET — putting an edge in front of Spaces would have
+ * changed nothing. Rounding the signing time down to a fixed window makes the URL a
+ * pure function of (key, window), so every viewer inside the window asks the edge for
+ * the same object and only the first one reaches Spaces.
+ *
+ * Set to the same 15 minutes a per-request URL was valid for, so the minimum usable
+ * life of a URL does not change; only its maximum does, to twice the window, because
+ * a URL minted at the end of a window still has to be good for a full scrub.
+ */
+const PLAYBACK_CACHE_WINDOW_SECONDS = PLAYBACK_URL_TTL_SECONDS;
+const CACHEABLE_URL_TTL_SECONDS = PLAYBACK_CACHE_WINDOW_SECONDS * 2;
+
+/** Warn once per process rather than once per segment of every timeline. */
+let warnedAboutCdnUrl = false;
+
+/**
+ * The configured CDN base, or null when there is none to use.
+ *
+ * A misconfigured value is not fatal: playback falls back to the Spaces origin, and
+ * the client falls back again to the `/api/v1/spaces/*` proxy, so the worst case is
+ * the cost profile this change set out to improve, not a broken timeline.
+ */
+function resolveCdnBase(): URL | null {
+  const raw = config.spaces.cdn_url;
+  if (!raw) return null;
+
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      throw new Error(`unsupported protocol ${parsed.protocol}`);
+    }
+    return parsed;
+  } catch (err) {
+    if (!warnedAboutCdnUrl) {
+      warnedAboutCdnUrl = true;
+      logger.warn('SPACES_CDN_URL is not a usable URL — serving public playback from the Spaces origin', {
+        error: (err as Error).message,
+        value: raw,
+      });
+    }
+    return null;
+  }
+}
+
+/**
+ * Point a signed Spaces URL at the CDN edge, keeping its path and signature.
+ *
+ * The signature covers the origin host, so this only works in front of an edge that
+ * forwards to the Space with the origin's own Host header — which is what a Spaces
+ * CDN endpoint, or a pull zone whose origin is the bucket, does. The query string
+ * has to survive too, or the object arrives unsigned and Spaces refuses it.
+ */
+function toEdgeUrl(signedUrl: string, base: URL): string {
+  try {
+    const origin = new URL(signedUrl);
+    const prefix = base.pathname === '/' ? '' : base.pathname.replace(/[/]+$/, '');
+    return `${base.origin}${prefix}${origin.pathname}${origin.search}`;
+  } catch {
+    // An unparseable signed URL is the signer's problem, not the edge's.
+    return signedUrl;
+  }
+}
+
+/** Per-call playback URL policy. */
+export interface PlaybackUrlOptions {
+  /**
+   * True when these segments are already readable by anyone who asks for the room —
+   * a public room. Only then may a URL be shared between viewers and held at an edge.
+   */
+  cacheable?: boolean;
+}
+
+/**
+ * Attach a direct, short-lived download URL to each segment.
+ *
+ * Playback used to pull every segment through `GET /api/v1/spaces/*`, so one scrub
+ * across 50 segments streamed 50 objects through this process — each re-running the
+ * access check, holding a socket for the whole transfer, and serialising behind the
+ * proxy's rate limit. Signing is a local HMAC over the request, so the browser can
+ * fetch the objects straight from Spaces, concurrently, and the server moves none of
+ * the bytes.
+ *
+ * Authorization does not move off the request, it moves up it: the caller is cleared
+ * for the room before this is reached, and the URLs handed back cover only that
+ * room's own segments, only for the next fifteen minutes.
+ *
+ * `ResponseContentEncoding: 'identity'` stops Spaces from advertising the stored
+ * `Content-Encoding: gzip`, which would have `fetch()` transparently inflate the body
+ * — playback parses the compressed bytes itself. The client sniffs the gzip magic
+ * number anyway, so a layer that ignores the override cannot break replay.
+ *
+ * A signing failure downgrades that one segment to `download_url: null` instead of
+ * failing the whole timeline; the client falls back to the proxy for those.
+ *
+ * Segments of a public room are signed for a window rather than an instant and,
+ * where a CDN is configured, addressed at the edge. Everything a private room's
+ * viewer receives is unchanged: a URL nobody else holds, valid for fifteen minutes,
+ * pointing at the origin, and marked `no-store` so no shared cache keeps it.
+ */
+export async function attachPlaybackUrls(
+  segments: RecordingSegmentRow[],
+  options: PlaybackUrlOptions = {},
+): Promise<PlaybackSegment[]> {
+  if (segments.length === 0) return [];
+
+  const cacheable = options.cacheable === true;
+  const edge = cacheable ? resolveCdnBase() : null;
+
+  // Aligning to the window start rather than `now` is the whole mechanism: it is
+  // what makes two viewers' URLs identical. `expiresIn` is measured from the signing
+  // date, so it has to cover the window as well as a viewer's own scrub.
+  const windowMs = PLAYBACK_CACHE_WINDOW_SECONDS * 1000;
+  const signingDate = cacheable ? new Date(Math.floor(Date.now() / windowMs) * windowMs) : null;
+  const ttlSeconds = cacheable ? CACHEABLE_URL_TTL_SECONDS : PLAYBACK_URL_TTL_SECONDS;
+
+  const expiresAt = new Date(
+    (signingDate?.getTime() ?? Date.now()) + ttlSeconds * 1000,
+  ).toISOString();
+
+  // The response headers are part of what gets signed, so cache policy travels with
+  // the URL and cannot be stripped in transit. A public segment may be held for the
+  // length of one window: a URL is only ever handed out during its own window, so a
+  // copy cached on first fetch expires no later than the URL that fetched it.
+  const cacheControl = cacheable
+    ? `public, max-age=${PLAYBACK_CACHE_WINDOW_SECONDS}`
+    : 'private, no-store, max-age=0';
+
+  return Promise.all(
+    segments.map(async (segment) => {
+      try {
+        const signed = await getSignedUrl(
+          s3,
+          new GetObjectCommand({
+            Bucket: config.spaces.bucket,
+            Key: segment.spaces_object_key,
+            ResponseContentEncoding: 'identity',
+            ResponseCacheControl: cacheControl,
+          }),
+          signingDate ? { expiresIn: ttlSeconds, signingDate } : { expiresIn: ttlSeconds },
+        );
+        const url = edge ? toEdgeUrl(signed, edge) : signed;
+        return { ...segment, download_url: url, url_expires_at: expiresAt };
+      } catch (err) {
+        logger.warn('Failed to sign recording segment URL', {
+          error: (err as Error).message,
+          key: segment.spaces_object_key,
+        });
+        return { ...segment, download_url: null, url_expires_at: null };
+      }
+    }),
+  );
 }

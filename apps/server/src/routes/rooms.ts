@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import { requireAuth, optionalAuth } from '../middleware/auth.js';
 import { supabase } from '../services/supabase.js';
 import { logger } from '../lib/logger.js';
+import { invalidateCachedRoom } from '../lib/cache.js';
 import type { RoomRow } from '../db/schema.js';
 
 const router = Router();
@@ -10,12 +11,23 @@ const router = Router();
 // ─── Helpers ───────────────────────────────────────────────────
 
 /**
- * Generate a URL-safe short ID from crypto.randomUUID().
- * 12 chars by default (72 bits of entropy) — sufficient for room nanoids.
- * 8 chars for invite codes.
+ * URL-safe alphabet for nanoid-style IDs.
+ * 64 characters → 6 bits per char → 12 chars = 72 bits, 16 chars = 96 bits.
+ */
+const NANOID_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+
+/**
+ * Generate a cryptographically secure URL-safe short ID.
+ * 12 chars for room nanoids (72 bits of entropy).
+ * 16 chars for invite codes (96 bits — brute-force resistant).
  */
 function generateNanoid(length: number = 12): string {
-  return crypto.randomUUID().replace(/-/g, '').slice(0, length);
+  const bytes = crypto.getRandomValues(new Uint8Array(length));
+  let id = '';
+  for (let i = 0; i < length; i++) {
+    id += NANOID_ALPHABET[bytes[i] & 63];
+  }
+  return id;
 }
 
 /**
@@ -66,16 +78,58 @@ async function findRoomByNanoid(nanoid: string): Promise<RoomRow | null> {
 }
 
 /**
- * Get the role of `dbUserId` inside `roomId`.
+ * A room plus the calling user's own `room_members` row, in one query.
+ *
+ * `room_members` is a left embed, so a room the caller has never joined still
+ * comes back. The nested `users!inner` is what a Clerk sub can be matched
+ * against -- `room_members` stores a Supabase `users.id`, and a request only
+ * carries the sub -- and being inner is what narrows the array to the caller's
+ * own row rather than the room's whole roster.
  */
-async function getMemberRole(roomId: string, dbUserId: string): Promise<string | null> {
+const ROOM_WITH_CALLER = '*, room_members(role, user_id, users!inner(clerk_id))';
+
+/** The caller's membership, as `ROOM_WITH_CALLER` embeds it. */
+interface CallerMembership {
+  role: string;
+  user_id: string;
+}
+
+/**
+ * Fetch a room by nanoid together with the caller's membership in it.
+ *
+ * Owner-only routes used to spend three sequential round trips here -- the room,
+ * the caller's `users.id`, then their `room_members` row -- before the handler
+ * ran the query it was actually called for. Each waited on the one before it,
+ * and two of the three asked what this single join already answers.
+ *
+ * The embed is stripped off the room that comes back, so handlers can keep
+ * spreading it straight into a response body.
+ */
+async function findRoomForCaller(
+  nanoid: string,
+  clerkId: string | null,
+): Promise<{ room: RoomRow; membership: CallerMembership | null } | null> {
+  // An anonymous caller has no membership to embed, and filtering on a missing
+  // clerk id would ask PostgREST for `clerk_id=eq.null`.
+  if (!clerkId) {
+    const room = await findRoomByNanoid(nanoid);
+    return room ? { room, membership: null } : null;
+  }
+
   const { data } = await supabase
-    .from('room_members')
-    .select('role')
-    .eq('room_id', roomId)
-    .eq('user_id', dbUserId)
+    .from('rooms')
+    .select(ROOM_WITH_CALLER)
+    .eq('nanoid', nanoid)
+    .eq('room_members.users.clerk_id', clerkId)
     .maybeSingle();
-  return data?.role ?? null;
+
+  if (!data) return null;
+
+  const { room_members: members, ...room } = data as unknown as RoomRow & {
+    room_members?: CallerMembership[] | null;
+  };
+
+  return { room: room as RoomRow, membership: members?.[0] ?? null };
 }
 
 /**
@@ -87,22 +141,29 @@ async function verifyOwnership(
   nanoid: string,
   clerkId: string,
 ): Promise<{ room: RoomRow; dbUserId: string }> {
-  const room = await findRoomByNanoid(nanoid);
-  if (!room) {
+  const found = await findRoomForCaller(nanoid, clerkId);
+  if (!found) {
     throw { statusCode: 404, code: 'NOT_FOUND', message: 'Room not found' };
   }
 
-  const dbUserId = await resolveDbUserId(clerkId);
-  if (!dbUserId) {
-    throw { statusCode: 404, code: 'USER_NOT_FOUND', message: 'User not found in database' };
-  }
+  const { room, membership } = found;
 
-  const role = await getMemberRole(room.id, dbUserId);
-  if (role !== 'owner') {
+  if (!membership) {
+    // An empty embed means both "never joined this room" and "no `users` row at
+    // all", and those two answer differently. Only this path -- a request that
+    // is about to be refused either way -- pays for a query to tell them apart.
+    const dbUserId = await resolveDbUserId(clerkId);
+    if (!dbUserId) {
+      throw { statusCode: 404, code: 'USER_NOT_FOUND', message: 'User not found in database' };
+    }
     throw { statusCode: 403, code: 'FORBIDDEN', message: 'Only the room owner can perform this action' };
   }
 
-  return { room, dbUserId };
+  if (membership.role !== 'owner') {
+    throw { statusCode: 403, code: 'FORBIDDEN', message: 'Only the room owner can perform this action' };
+  }
+
+  return { room, dbUserId: membership.user_id };
 }
 
 // ─── POST /api/v1/rooms ───────────────────────────────────────
@@ -166,7 +227,9 @@ router.post('/', requireAuth, async (req, res, next) => {
         description: description?.trim() ?? '',
         room_type: room_type ?? 'public',
         language: language ?? 'python',
-        tags: Array.isArray(tags) ? tags : [],
+        tags: Array.isArray(tags)
+          ? tags.slice(0, 20).map((t: unknown) => String(t).slice(0, 50).trim()).filter(Boolean)
+          : [],
         owner_id: dbUserId,
         spectator_delay: 0,
         is_live: true,
@@ -191,8 +254,14 @@ router.post('/', requireAuth, async (req, res, next) => {
     });
 
     if (memberError) {
-      logger.error('Failed to add owner to room_members', { error: memberError.message, room_id: room.id });
-      // Non-fatal — room still exists
+      logger.error('Failed to add owner to room_members — rolling back room', { error: memberError.message, room_id: room.id });
+      // Roll back: delete the orphaned room so it doesn't become unmanageable
+      await supabase.from('rooms').delete().eq('id', room.id);
+      res.status(500).json({
+        success: false,
+        error: { code: 'CREATE_FAILED', message: 'Failed to create room' },
+      });
+      return;
     }
 
     // Record college leaderboard activity for college room creation
@@ -234,7 +303,7 @@ router.get('/', optionalAuth, async (req, res, next) => {
   try {
     const { data: rooms, error } = await supabase
       .from('rooms')
-      .select('*, room_members(count)')
+      .select('id, nanoid, title, description, room_type, language, tags, is_live, owner_id, spectator_delay, created_at, closed_at, room_members(count)')
       .eq('is_live', true)
       .eq('room_type', 'public')
       .is('closed_at', null)
@@ -334,6 +403,48 @@ router.patch('/:nanoid', requireAuth, async (req, res, next) => {
         });
         return;
       }
+
+      // BUG-004 fix: college rooms require college verification
+      if (updates.room_type === 'college') {
+        const { data: ownerUser } = await supabase
+          .from('users')
+          .select('college_verified_at')
+          .eq('id', dbUserId)
+          .single();
+
+        if (!ownerUser?.college_verified_at) {
+          res.status(403).json({
+            success: false,
+            error: { code: 'COLLEGE_NOT_VERIFIED', message: 'You must verify your college email to set room type to college' },
+          });
+          return;
+        }
+      }
+    }
+
+    // Validate spectator_delay bounds (stored as seconds)
+    if (updates.spectator_delay !== undefined) {
+      const delay = Number(updates.spectator_delay);
+      if (!Number.isFinite(delay) || delay < 0 || delay > 60) {
+        res.status(400).json({
+          success: false,
+          error: { code: 'VALIDATION', message: 'spectator_delay must be a number between 0 and 60 (seconds)' },
+        });
+        return;
+      }
+      updates.spectator_delay = Math.round(delay);
+    }
+
+    // Validate tags size and content
+    if (updates.tags !== undefined) {
+      if (!Array.isArray(updates.tags)) {
+        res.status(400).json({
+          success: false,
+          error: { code: 'VALIDATION', message: 'tags must be an array' },
+        });
+        return;
+      }
+      updates.tags = (updates.tags as unknown[]).slice(0, 20).map((t: unknown) => String(t).slice(0, 50).trim()).filter(Boolean);
     }
 
     if (Object.keys(updates).length === 0) {
@@ -360,6 +471,7 @@ router.patch('/:nanoid', requireAuth, async (req, res, next) => {
       return;
     }
 
+    invalidateCachedRoom(nanoid);
     res.json({ success: true, data });
   } catch (err: unknown) {
     const e = err as { statusCode?: number; code?: string; message?: string };
@@ -397,6 +509,7 @@ router.delete('/:nanoid', requireAuth, async (req, res, next) => {
       return;
     }
 
+    invalidateCachedRoom(nanoid);
     // Clean up the in-memory Yjs doc + recording for this room
     try {
       const { cleanupRoom } = await import('../ws/yjsHandler.js');
@@ -447,6 +560,7 @@ router.post('/:nanoid/close', requireAuth, async (req, res, next) => {
       return;
     }
 
+    invalidateCachedRoom(nanoid);
     // Clean up the in-memory Yjs doc + recording for this room (best-effort)
     try {
       const { cleanupRoom } = await import('../ws/yjsHandler.js');
@@ -484,14 +598,19 @@ router.post('/:nanoid/join', optionalAuth, async (req, res, next) => {
     const clerkId = getUserId(req as unknown as Record<string, unknown>);
     const nanoid = req.params.nanoid as string;
 
-    const room = await findRoomByNanoid(nanoid);
-    if (!room) {
+    // One query for the room and the caller's place in it. This was the room,
+    // then the caller's `users.id`, then their `room_members` row, each waiting
+    // on the last.
+    const found = await findRoomForCaller(nanoid, clerkId);
+    if (!found) {
       res.status(404).json({
         success: false,
         error: { code: 'NOT_FOUND', message: 'Room not found' },
       });
       return;
     }
+
+    const { room, membership } = found;
 
     if (!room.is_live) {
       res.status(400).json({
@@ -509,9 +628,11 @@ router.post('/:nanoid/join', optionalAuth, async (req, res, next) => {
       return;
     }
 
-    // Resolve db user ID (anonymous users are allowed if room is public)
-    let dbUserId: string | null = null;
-    if (clerkId) {
+    // Resolve db user ID (anonymous users are allowed if room is public).
+    // A member's id arrived with the room; only a signed-in non-member still
+    // has to be looked up, because the insert below needs an id to write.
+    let dbUserId: string | null = membership?.user_id ?? null;
+    if (clerkId && !dbUserId) {
       dbUserId = await resolveDbUserId(clerkId);
     }
 
@@ -563,7 +684,7 @@ router.post('/:nanoid/join', optionalAuth, async (req, res, next) => {
 
     // Check for banned status (only for authenticated users)
     if (dbUserId && clerkId) {
-      const role = await getMemberRole(room.id, dbUserId);
+      const role = membership?.role ?? null;
       if (role === 'banned') {
         res.status(403).json({
           success: false,
@@ -638,11 +759,25 @@ router.post('/:nanoid/join', optionalAuth, async (req, res, next) => {
         return;
       }
 
-      // Increment use_count
-      await supabase
+      // Atomic use_count increment with max_uses guard to prevent race conditions.
+      // The WHERE clause ensures the update only succeeds if use_count is still
+      // below max_uses, preventing TOCTOU races from concurrent requests.
+      const { data: updatedInvite, error: incError } = await supabase
         .from('room_invites')
         .update({ use_count: invite.use_count + 1 })
-        .eq('id', invite.id);
+        .eq('id', invite.id)
+        .lt('use_count', invite.max_uses > 0 ? invite.max_uses : 2147483647)
+        .select('id')
+        .maybeSingle();
+
+      if (incError || !updatedInvite) {
+        // The WHERE guard rejected the update — another request beat us
+        res.status(403).json({
+          success: false,
+          error: { code: 'INVITE_EXHAUSTED', message: 'This invite has reached its maximum uses' },
+        });
+        return;
+      }
     }
 
     // Anonymous spectators — return room info without creating a member record
@@ -668,6 +803,7 @@ router.post('/:nanoid/join', optionalAuth, async (req, res, next) => {
     if (joinError) {
       // Unique constraint violation (race condition) — treat as success
       if (joinError.code === '23505') {
+        invalidateCachedRoom(nanoid);
         res.json({
           success: true,
           data: {
@@ -686,6 +822,7 @@ router.post('/:nanoid/join', optionalAuth, async (req, res, next) => {
       return;
     }
 
+    invalidateCachedRoom(nanoid);
     // Record college leaderboard activity for joining a college room
     if (room.room_type === 'college') {
       try {
@@ -731,7 +868,22 @@ router.post('/:nanoid/leave', optionalAuth, async (req, res, next) => {
       return;
     }
 
-    const dbUserId = await resolveDbUserId(clerkId);
+    const nanoid = req.params.nanoid as string;
+    const found = await findRoomForCaller(nanoid, clerkId);
+    if (!found) {
+      res.status(404).json({
+        success: false,
+        error: { code: 'NOT_FOUND', message: 'Room not found' },
+      });
+      return;
+    }
+
+    const { room, membership } = found;
+
+    // A member's own id came back with the room. Someone who is not in the room
+    // still needs looking up, only to tell "not synced" apart from "not a
+    // member" -- the delete below is a no-op either way.
+    const dbUserId = membership?.user_id ?? (await resolveDbUserId(clerkId));
     if (!dbUserId) {
       res.status(404).json({
         success: false,
@@ -740,12 +892,11 @@ router.post('/:nanoid/leave', optionalAuth, async (req, res, next) => {
       return;
     }
 
-    const nanoid = req.params.nanoid as string;
-    const room = await findRoomByNanoid(nanoid);
-    if (!room) {
-      res.status(404).json({
+    // Prevent the owner from leaving their own room — it would make the room unmanageable
+    if (membership?.role === 'owner') {
+      res.status(403).json({
         success: false,
-        error: { code: 'NOT_FOUND', message: 'Room not found' },
+        error: { code: 'OWNER_CANNOT_LEAVE', message: 'Room owner cannot leave. Transfer ownership or close the room instead.' },
       });
       return;
     }
@@ -765,6 +916,7 @@ router.post('/:nanoid/leave', optionalAuth, async (req, res, next) => {
       return;
     }
 
+    invalidateCachedRoom(nanoid);
     res.json({ success: true, data: { message: 'Left room' } });
   } catch (err) {
     next(err);
@@ -810,6 +962,7 @@ router.patch('/:nanoid/members/:userId', requireAuth, async (req, res, next) => 
       return;
     }
 
+    invalidateCachedRoom(nanoid);
     res.json({ success: true, data: { message: 'Role updated' } });
   } catch (err: unknown) {
     const e = err as { statusCode?: number; code?: string; message?: string };
@@ -859,6 +1012,7 @@ router.delete('/:nanoid/members/:userId', requireAuth, async (req, res, next) =>
       return;
     }
 
+    invalidateCachedRoom(nanoid);
     res.json({ success: true, data: { message: 'Member banned' } });
   } catch (err: unknown) {
     const e = err as { statusCode?: number; code?: string; message?: string };
@@ -884,7 +1038,7 @@ router.post('/:nanoid/invites', requireAuth, async (req, res, next) => {
 
     const { expires_in_days, max_uses } = req.body ?? {};
 
-    const inviteCode = generateNanoid(8);
+    const inviteCode = generateNanoid(16);
     const expiresAt = new Date();
     expiresAt.setDate(expiresAt.getDate() + (typeof expires_in_days === 'number' ? expires_in_days : 7));
 
@@ -970,15 +1124,8 @@ router.get('/invites/:code', optionalAuth, async (req, res, next) => {
       return;
     }
 
-    // Increment use_count
-    const { error: updateError } = await supabase
-      .from('room_invites')
-      .update({ use_count: invite.use_count + 1 })
-      .eq('id', invite.id);
-
-    if (updateError) {
-      logger.error('Failed to increment invite use_count', { error: updateError.message, invite_id: invite.id });
-    }
+    // BUG-024 fix: GET endpoints must be idempotent — do NOT increment use_count.
+    // The use_count is only incremented in POST /join where the invite is actually consumed.
 
     const roomsData = invite.rooms as { title: string; nanoid: string } | undefined;
 
@@ -1068,12 +1215,18 @@ router.post('/:nanoid/locks', requireAuth, async (req, res, next) => {
       return;
     }
 
-    // Validate no overlap with existing locks
-    const { data: existingLocks, error: overlapError } = await supabase
+    // Two ranges overlap when each starts at or before the other ends, so the
+    // predicate is a conjunction. Expressing it as `.or(...)` matched a lock
+    // satisfying *either* half — true for practically every row — so the
+    // database returned the room's entire lock set and a JS pass narrowed it
+    // afterwards. Pushing the real predicate down makes the returned rows the
+    // conflicting ones.
+    const { data: overlaps, error: overlapError } = await supabase
       .from('line_locks')
       .select('id, start_line, end_line')
       .eq('room_id', room.id)
-      .or(`start_line.lte.${end_line},end_line.gte.${start_line}`);
+      .lte('start_line', end_line)
+      .gte('end_line', start_line);
 
     if (overlapError) {
       logger.error('Failed to check lock overlap', { error: overlapError.message, room_id: room.id });
@@ -1084,13 +1237,7 @@ router.post('/:nanoid/locks', requireAuth, async (req, res, next) => {
       return;
     }
 
-    // Proper overlap: a lock overlaps if existing.start_line <= new.end_line
-    // AND existing.end_line >= new.start_line
-    const overlaps = (existingLocks ?? []).filter(
-      (l) => l.start_line <= end_line && l.end_line >= start_line,
-    );
-
-    if (overlaps.length > 0) {
+    if ((overlaps ?? []).length > 0) {
       res.status(409).json({
         success: false,
         error: {
@@ -1102,8 +1249,26 @@ router.post('/:nanoid/locks', requireAuth, async (req, res, next) => {
       return;
     }
 
-    // Default to the owner's user_id if not specified
-    const targetUserId = user_id ?? room.owner_id;
+    // Default to the owner's user_id if not specified.
+    // If a user_id is supplied and differs from owner, verify it belongs to a room member.
+    let targetUserId = room.owner_id;
+    if (user_id && typeof user_id === 'string' && user_id !== room.owner_id) {
+      const { data: targetMember } = await supabase
+        .from('room_members')
+        .select('id')
+        .eq('room_id', room.id)
+        .eq('user_id', user_id)
+        .maybeSingle();
+
+      if (!targetMember) {
+        res.status(400).json({
+          success: false,
+          error: { code: 'VALIDATION', message: 'user_id must be a member of this room' },
+        });
+        return;
+      }
+      targetUserId = user_id;
+    }
 
     const { data: lock, error } = await supabase
       .from('line_locks')

@@ -4,6 +4,7 @@
  * Student-initiated .edu email OTP flow.
  * Send OTP → verify code → mark user as college-verified.
  */
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { supabase } from './supabase.js';
 import { redis } from './redis.js';
 import { logger } from '../lib/logger.js';
@@ -15,6 +16,22 @@ const MAX_OTP_ATTEMPTS = 5;
 // Per-user OTP request limit (5 per hour) — prevents using one account to
 // spray OTP emails at arbitrary addresses.
 const MAX_OTP_PER_USER_PER_HOUR = 5;
+
+/**
+ * Compare a submitted code against the stored one without leaking it through
+ * response time.
+ *
+ * String `!==` short-circuits at the first differing byte, so how long the
+ * comparison takes correlates with how many leading digits were right. Hashing
+ * both sides first gives `timingSafeEqual` two fixed-width buffers — it throws
+ * on a length mismatch, and the length of the submitted code is itself
+ * something we would rather not confirm.
+ */
+function codesMatch(stored: string, submitted: string): boolean {
+  const a = createHash('sha256').update(stored, 'utf8').digest();
+  const b = createHash('sha256').update(submitted, 'utf8').digest();
+  return timingSafeEqual(a, b);
+}
 
 /**
  * Extract the domain from an email address.
@@ -204,20 +221,32 @@ export async function confirmVerification(
     return { success: false, message: 'Verification code has expired. Please request a new one.' };
   }
 
-  // Check max attempts
-  if (otp.attempts >= MAX_OTP_ATTEMPTS) {
+  // Spend an attempt before looking at the code. Reading `attempts`, comparing,
+  // then writing `attempts + 1` let concurrent requests all read the same value
+  // and all write the same increment, so the cap counted rounds of guessing
+  // instead of guesses. The RPC does the arithmetic under a row lock, so every
+  // caller gets a distinct attempt number no matter how they arrive.
+  const { data: attemptNumber, error: attemptError } = await supabase
+    .rpc('consume_otp_attempt', { p_code_id: otp.id });
+
+  if (attemptError) {
+    logger.error('Failed to record OTP attempt', { error: attemptError.message });
+    return { success: false, message: 'Verification failed. Please try again.' };
+  }
+
+  // NULL means the row was verified between the read and the increment.
+  if (attemptNumber === null) {
+    return { success: false, message: 'This code has already been used. Please request a new one.' };
+  }
+
+  const attempts = Number(attemptNumber);
+  if (attempts > MAX_OTP_ATTEMPTS) {
     return { success: false, message: 'Too many incorrect attempts. Please request a new code.' };
   }
 
   // Compare codes
-  if (otp.code !== code) {
-    // Increment attempts
-    await supabase
-      .from('verification_codes')
-      .update({ attempts: otp.attempts + 1 })
-      .eq('id', otp.id);
-
-    const remaining = MAX_OTP_ATTEMPTS - otp.attempts - 1;
+  if (!codesMatch(otp.code, code)) {
+    const remaining = MAX_OTP_ATTEMPTS - attempts;
     return {
       success: false,
       message: remaining > 0
@@ -226,12 +255,20 @@ export async function confirmVerification(
     };
   }
 
-  // Success! Mark OTP as verified
+  // Success! Mark OTP as verified. The `verified_at IS NULL` guard makes this
+  // single-use: a replayed request finds nothing to update.
   const now = new Date().toISOString();
-  await supabase
+  const { data: claimed } = await supabase
     .from('verification_codes')
     .update({ verified_at: now })
-    .eq('id', otp.id);
+    .eq('id', otp.id)
+    .is('verified_at', null)
+    .select('id')
+    .maybeSingle();
+
+  if (!claimed) {
+    return { success: false, message: 'This code has already been used. Please request a new one.' };
+  }
 
   // Add user to college_members
   const { error: memberError } = await supabase

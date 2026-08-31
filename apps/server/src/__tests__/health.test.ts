@@ -5,12 +5,16 @@ import request from 'supertest';
 vi.mock('../services/supabase.js', () => ({
   supabase: { from: vi.fn() },
   checkDbConnection: vi.fn().mockResolvedValue(true),
+  hasReadReplica: false,
+  resolveDbUserId: vi.fn().mockResolvedValue('u1'),
 }));
 vi.mock('../services/redis.js', () => ({
   redis: {
     status: 'ready',
     connect: vi.fn(),
     ping: vi.fn().mockResolvedValue('PONG'),
+    evalsha: vi.fn().mockResolvedValue([1, 59, 0]),
+    eval: vi.fn().mockResolvedValue([1, 59, 0]),
   },
   checkRedisConnection: vi.fn().mockResolvedValue(true),
 }));

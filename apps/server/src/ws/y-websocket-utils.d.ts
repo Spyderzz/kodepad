@@ -23,6 +23,14 @@ declare module 'y-websocket/bin/utils' {
 
   export const docs: Map<string, WSSharedDoc>;
 
+  /**
+   * Get (or lazily create) the shared doc registered under `docname`.
+   * This is what `setupWSConnection` calls internally, so pre-seeding a room's
+   * doc through this function guarantees the connection resolves to the same
+   * object — a plain `Y.Doc` placed in `docs` would lack `conns`/`awareness`.
+   */
+  export function getYDoc(docname: string, gc?: boolean): WSSharedDoc;
+
   export function setupWSConnection(
     conn: WebSocket,
     req: IncomingMessage,

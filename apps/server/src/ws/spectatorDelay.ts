@@ -10,6 +10,8 @@
  * - Delayed Y.Doc: used by spectators, receives updates after delayMs
  * - Buffer stores updates with timestamps
  * - Every 100ms, a tick applies updates older than now - delayMs to the delayed doc
+ * - Ticking runs only while the buffer holds something the delayed doc has not
+ *   caught up to yet, so an idle room costs nothing
  */
 import * as Y from 'yjs';
 import { logger } from '../lib/logger.js';
@@ -19,20 +21,44 @@ interface BufferedUpdate {
   timestamp: number;
 }
 
+/** How often the delayed doc advances while the buffer has work in it. */
+const TICK_MS = 100;
+
+/**
+ * Applied entries the buffer may hold before a tick compacts it.
+ *
+ * This was 1,000. Pruning is the only thing that frees an update once it has been
+ * applied, so a room editing at a modest pace -- a couple of hundred updates an
+ * hour -- never reached the threshold and held every update it had ever received
+ * in server RAM for as long as it stayed open.
+ */
+const PRUNE_AFTER_APPLIED = 50;
+
+/** How long an already-applied entry may sit in the buffer before a tick drops it. */
+const PRUNE_AFTER_MS = 15_000;
+
 export class SpectatorDelay {
   private delayMs: number;
   private buffer: BufferedUpdate[] = [];
   private delayedDoc: Y.Doc;
+  private ownsDelayedDoc: boolean;
   private tickInterval: ReturnType<typeof setInterval> | null = null;
   private lastAppliedIndex: number = 0;
+  private destroyed: boolean = false;
 
-  constructor(delayMs: number = 7000) {
+  /**
+   * @param delayMs  Delay applied to spectator updates, clamped to 5-60s.
+   * @param delayedDoc  Optional externally-owned doc to apply delayed updates
+   *   to. Callers pass the shared doc that spectator connections sync against;
+   *   when omitted a private doc is created and owned by this instance.
+   */
+  constructor(delayMs: number = 7000, delayedDoc?: Y.Doc) {
     this.delayMs = Math.max(5000, Math.min(60000, delayMs)); // Clamp to 5-60s
-    this.delayedDoc = new Y.Doc();
+    this.delayedDoc = delayedDoc ?? new Y.Doc();
+    this.ownsDelayedDoc = delayedDoc === undefined;
 
-    // Tick every 100ms to advance the spectator cursor
-    this.tickInterval = setInterval(() => this.tick(), 100);
-
+    // No interval yet: there is nothing to advance until an update arrives, and a
+    // room that is never edited used to pay a timer every 100ms for its whole life.
     logger.debug('SpectatorDelay initialized', { delayMs: this.delayMs });
   }
 
@@ -44,16 +70,50 @@ export class SpectatorDelay {
       update,
       timestamp: Date.now(),
     });
+    this.startTicking();
+  }
+
+  /** Begin advancing the delayed doc, unless that is already happening. */
+  private startTicking(): void {
+    if (this.destroyed || this.tickInterval) return;
+    this.tickInterval = setInterval(() => this.tick(), TICK_MS);
+  }
+
+  /** Stop advancing the delayed doc until the next update arrives. */
+  private stopTicking(): void {
+    if (!this.tickInterval) return;
+    clearInterval(this.tickInterval);
+    this.tickInterval = null;
+  }
+
+  /**
+   * Drop entries the delayed doc has already caught up to.
+   *
+   * An applied entry is never read again, so holding one is pure cost. Compacting
+   * is batched rather than done every tick -- either enough of them have piled up
+   * or the oldest has sat there long enough -- so a busy room is not paying for an
+   * array splice ten times a second.
+   */
+  private pruneApplied(now: number): void {
+    if (this.lastAppliedIndex === 0) return;
+
+    const oldest = this.buffer[0];
+    const stale = now - oldest.timestamp > this.delayMs + PRUNE_AFTER_MS;
+
+    if (this.lastAppliedIndex > PRUNE_AFTER_APPLIED || stale) {
+      this.buffer.splice(0, this.lastAppliedIndex);
+      this.lastAppliedIndex = 0;
+    }
   }
 
   /**
    * Tick: apply updates older than now - delayMs to the delayed document.
    */
   private tick(): void {
-    const cutoff = Date.now() - this.delayMs;
+    const now = Date.now();
+    const cutoff = now - this.delayMs;
 
     // Find all updates that are ready to be applied
-    let applyCount = 0;
     while (this.lastAppliedIndex < this.buffer.length) {
       const entry = this.buffer[this.lastAppliedIndex];
       if (entry.timestamp <= cutoff) {
@@ -63,17 +123,21 @@ export class SpectatorDelay {
           logger.error('Failed to apply delayed update', { error: (err as Error).message });
         }
         this.lastAppliedIndex++;
-        applyCount++;
       } else {
         break; // Remaining updates are still in the delay window
       }
     }
 
-    // Prune old applied updates from the buffer
-    if (this.lastAppliedIndex > 1000) {
-      this.buffer.splice(0, this.lastAppliedIndex);
+    if (this.lastAppliedIndex >= this.buffer.length) {
+      // The delayed doc has caught up, so everything left is history. Drop it and
+      // stand down; `addUpdate` starts the timer again when there is work for it.
+      this.buffer = [];
       this.lastAppliedIndex = 0;
+      this.stopTicking();
+      return;
     }
+
+    this.pruneApplied(now);
   }
 
   /**
@@ -112,11 +176,14 @@ export class SpectatorDelay {
    * Clean up resources.
    */
   destroy(): void {
-    if (this.tickInterval) {
-      clearInterval(this.tickInterval);
-      this.tickInterval = null;
+    // Set before stopping so a queued `addUpdate` cannot restart the timer.
+    this.destroyed = true;
+    this.stopTicking();
+    // Only tear down the delayed doc if we created it. A caller-supplied doc is
+    // registered in y-websocket's docs map and outlives this instance.
+    if (this.ownsDelayedDoc) {
+      this.delayedDoc.destroy();
     }
-    this.delayedDoc.destroy();
     this.buffer = [];
     this.lastAppliedIndex = 0;
   }

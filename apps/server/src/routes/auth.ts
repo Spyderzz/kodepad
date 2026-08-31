@@ -77,9 +77,62 @@ router.patch('/me', requireAuth, async (req, res, next) => {
     const { display_name, username, avatar_url } = req.body ?? {};
 
     const updates: Record<string, string | null> = {};
-    if (display_name !== undefined) updates.display_name = display_name;
-    if (username !== undefined) updates.username = username;
-    if (avatar_url !== undefined) updates.avatar_url = avatar_url;
+
+    // Validate and sanitize display_name
+    if (display_name !== undefined) {
+      if (display_name !== null && typeof display_name !== 'string') {
+        res.status(400).json({ success: false, error: { code: 'VALIDATION', message: 'display_name must be a string or null' } });
+        return;
+      }
+      if (typeof display_name === 'string' && (display_name.length < 1 || display_name.length > 100)) {
+        res.status(400).json({ success: false, error: { code: 'VALIDATION', message: 'display_name must be 1-100 characters' } });
+        return;
+      }
+      updates.display_name = typeof display_name === 'string' ? display_name.trim() : null;
+    }
+
+    // Validate and sanitize username
+    if (username !== undefined) {
+      if (username !== null && typeof username !== 'string') {
+        res.status(400).json({ success: false, error: { code: 'VALIDATION', message: 'username must be a string or null' } });
+        return;
+      }
+      if (typeof username === 'string') {
+        if (username.length < 3 || username.length > 40) {
+          res.status(400).json({ success: false, error: { code: 'VALIDATION', message: 'username must be 3-40 characters' } });
+          return;
+        }
+        if (!/^[a-zA-Z0-9_-]+$/.test(username)) {
+          res.status(400).json({ success: false, error: { code: 'VALIDATION', message: 'username may only contain letters, numbers, hyphens, and underscores' } });
+          return;
+        }
+      }
+      updates.username = typeof username === 'string' ? username.trim() : null;
+    }
+
+    // Validate avatar_url — must be a valid https URL or null
+    if (avatar_url !== undefined) {
+      if (avatar_url !== null && typeof avatar_url !== 'string') {
+        res.status(400).json({ success: false, error: { code: 'VALIDATION', message: 'avatar_url must be a string or null' } });
+        return;
+      }
+      if (typeof avatar_url === 'string') {
+        try {
+          const parsed = new URL(avatar_url);
+          if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+            throw new Error('Invalid protocol');
+          }
+        } catch {
+          res.status(400).json({ success: false, error: { code: 'VALIDATION', message: 'avatar_url must be a valid http(s) URL' } });
+          return;
+        }
+        if (avatar_url.length > 2048) {
+          res.status(400).json({ success: false, error: { code: 'VALIDATION', message: 'avatar_url must be at most 2048 characters' } });
+          return;
+        }
+      }
+      updates.avatar_url = avatar_url;
+    }
 
     if (Object.keys(updates).length === 0) {
       res.status(400).json({
@@ -163,6 +216,23 @@ router.delete('/me', requireAuth, async (req, res, next) => {
         error: { code: 'DELETE_FAILED', message: 'Failed to delete account' },
       });
       return;
+    }
+
+    // Cascade cleanup: close owned rooms, revoke invites, remove memberships, clear locks
+    try {
+      if (rooms && rooms.length > 0) {
+        const roomIds = rooms.map((r: { id: string }) => r.id);
+        // Close all owned rooms
+        await supabase.from('rooms').update({ is_live: false, closed_at: new Date().toISOString() }).in('id', roomIds);
+        // Revoke all active invites for owned rooms
+        await supabase.from('room_invites').update({ revoked: true }).in('room_id', roomIds);
+        // Remove line locks created by this user
+        await supabase.from('line_locks').delete().eq('user_id', user.id);
+      }
+      // Remove the user from all room_members (they can't act on memberships anymore)
+      await supabase.from('room_members').delete().eq('user_id', user.id);
+    } catch (cleanupErr) {
+      logger.error('Soft-delete cascade cleanup failed (non-fatal)', { error: (cleanupErr as Error).message, user_id: user.id });
     }
 
     // Return data export

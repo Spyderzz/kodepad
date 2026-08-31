@@ -13,6 +13,11 @@ interface UseGhostTextOptions {
   onAccept?: (completion: string) => void;
   onDismiss?: () => void;
   language?: string;
+  /**
+   * Room the completions belong to. Without it the server has no room to
+   * attribute the usage to, so nothing is logged and no acceptance is reported.
+   */
+  roomNanoid?: string;
 }
 
 interface UseGhostTextReturn {
@@ -29,11 +34,15 @@ export function useGhostText({
   onAccept,
   onDismiss,
   language = 'javascript',
+  roomNanoid,
 }: UseGhostTextOptions = {}): UseGhostTextReturn {
   const [ghostText, setGhostText] = useState('');
   const [isFetching, setIsFetching] = useState(false);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastCompletionRef = useRef('');
+  // Usage log row the displayed suggestion was recorded under, so accepting it
+  // can be reported back. Cleared whenever the suggestion goes away.
+  const logIdRef = useRef<string | null>(null);
 
   /**
    * Debounce and trigger a completion request.
@@ -57,30 +66,35 @@ export function useGhostText({
         setIsFetching(true);
 
         try {
-          const result = await apiPost<{ completion: string; cached: boolean }>(
-            '/ai/complete',
-            {
-              contextBefore,
-              contextAfter,
-              language,
-            },
-          );
+          const result = await apiPost<{
+            completion: string;
+            cached: boolean;
+            log_id?: string | null;
+          }>('/ai/complete', {
+            contextBefore,
+            contextAfter,
+            language,
+            room_nanoid: roomNanoid,
+          });
 
           if (result.completion) {
             setGhostText(result.completion);
             lastCompletionRef.current = result.completion;
+            logIdRef.current = result.log_id ?? null;
           } else {
             setGhostText('');
+            logIdRef.current = null;
           }
         } catch {
           // AI service unavailable — silently fail, no ghost text
           setGhostText('');
+          logIdRef.current = null;
         } finally {
           setIsFetching(false);
         }
       }, DEBOUNCE_MS);
     },
-    [language],
+    [language, roomNanoid],
   );
 
   /**
@@ -91,6 +105,17 @@ export function useGhostText({
       onAccept?.(ghostText);
       setGhostText('');
       lastCompletionRef.current = '';
+
+      // Report the acceptance for the academic integrity report. Fire and
+      // forget: the editor already has the code, and a failed report is not
+      // worth interrupting typing over.
+      const logId = logIdRef.current;
+      logIdRef.current = null;
+      if (logId) {
+        void apiPost(`/ai/${logId}/accepted`).catch(() => {
+          // Nothing to do — the row keeps its recorded state.
+        });
+      }
     }
   }, [ghostText, onAccept]);
 
@@ -100,6 +125,7 @@ export function useGhostText({
   const dismissGhostText = useCallback(() => {
     if (ghostText) {
       setGhostText('');
+      logIdRef.current = null;
       onDismiss?.();
     }
   }, [ghostText, onDismiss]);

@@ -96,7 +96,15 @@ async function judge0Fetch<T>(path: string, options: RequestInit = {}): Promise<
         throw new AppError(502, 'JUDGE0_AUTH_ERROR', 'Judge0 authentication failed — check JUDGE0_AUTH_TOKEN');
       }
 
-      throw new AppError(502, 'JUDGE0_ERROR', `Judge0 returned ${response.status}: ${response.statusText}`);
+      // The upstream status travels in `details` so callers can tell a rejected
+      // request from an unavailable service — `executeCode` needs it to recognise
+      // a deployment that refuses `wait=true`.
+      throw new AppError(
+        502,
+        'JUDGE0_ERROR',
+        `Judge0 returned ${response.status}: ${response.statusText}`,
+        { status: response.status, body: errorBody.slice(0, 200) },
+      );
     }
 
     return (await response.json()) as T;
@@ -114,6 +122,42 @@ async function judge0Fetch<T>(path: string, options: RequestInit = {}): Promise<
   }
 }
 
+function buildSubmission(
+  language: SupportedLanguage,
+  code: string,
+  stdin?: string,
+): Judge0SubmissionRequest {
+  const languageId = JUDGE0_LANGUAGE_IDS[language];
+  if (!languageId) {
+    throw new AppError(400, 'UNSUPPORTED_LANGUAGE', `Language "${language}" is not supported`);
+  }
+
+  return {
+    source_code: code,
+    language_id: languageId,
+    stdin: stdin || '',
+  };
+}
+
+/** Map a finished Judge0 submission onto the shared result shape. */
+function toExecutionResult(result: Judge0Result): ExecutionResult {
+  // Compile output is folded into stdout: a compile error is what the user needs
+  // to read, and the client renders one output pane.
+  const stdout = [result.stdout ?? '', result.compile_output ?? '']
+    .filter(Boolean)
+    .join('\n') || null;
+
+  return {
+    stdout,
+    stderr: result.stderr,
+    exit_code: result.exit_code,
+    time: result.time,
+    memory: result.memory,
+    status: result.status.description,
+    token: result.token,
+  };
+}
+
 // ─── Public API ─────────────────────────────────────────────
 
 /**
@@ -125,16 +169,7 @@ export async function submitCode(
   code: string,
   stdin?: string,
 ): Promise<string> {
-  const languageId = JUDGE0_LANGUAGE_IDS[language];
-  if (!languageId) {
-    throw new AppError(400, 'UNSUPPORTED_LANGUAGE', `Language "${language}" is not supported`);
-  }
-
-  const body: Judge0SubmissionRequest = {
-    source_code: code,
-    language_id: languageId,
-    stdin: stdin || '',
-  };
+  const body = buildSubmission(language, code, stdin);
 
   const result = await judge0Fetch<Judge0SubmissionResponse>(
     '/submissions?base64_encoded=false&wait=false',
@@ -153,8 +188,9 @@ export async function submitCode(
  * Returns null if still processing (status 1 or 2).
  */
 export async function getSubmission(token: string): Promise<ExecutionResult | null> {
+  // BUG-045 fix: URL-encode the token to prevent path traversal or URL breakage
   const result = await judge0Fetch<Judge0Result>(
-    `/submissions/${token}?base64_encoded=false`,
+    `/submissions/${encodeURIComponent(token)}?base64_encoded=false`,
     { method: 'GET' },
   );
 
@@ -170,37 +206,15 @@ export async function getSubmission(token: string): Promise<ExecutionResult | nu
     memory: result.memory,
   });
 
-  // Combine stdout and compile_output for convenience
-  const stdout = [
-    result.stdout ?? '',
-    result.compile_output ?? '',
-  ]
-    .filter(Boolean)
-    .join('\n')
-    || null;
-
-  return {
-    stdout,
-    stderr: result.stderr,
-    exit_code: result.exit_code,
-    time: result.time,
-    memory: result.memory,
-    status: result.status.description,
-    token: result.token,
-  };
+  return toExecutionResult(result);
 }
 
 /**
- * Submit code and poll until execution completes.
- * Polls every 1 second up to the configured timeout.
+ * Poll an existing submission until Judge0 reports a terminal status.
+ *
+ * The fallback path, for deployments that will not hold a request open.
  */
-export async function executeCode(
-  language: SupportedLanguage,
-  code: string,
-  stdin?: string,
-): Promise<ExecutionResult> {
-  const token = await submitCode(language, code, stdin);
-
+async function pollUntilComplete(token: string): Promise<ExecutionResult> {
   const pollInterval = 1000; // 1 second
   const maxAttempts = Math.floor(config.judge0.timeout / pollInterval);
   let attempts = 0;
@@ -217,4 +231,59 @@ export async function executeCode(
 
   // Timeout — execution did not complete within the configured window
   throw new AppError(504, 'EXECUTION_TIMEOUT', `Code execution timed out after ${config.judge0.timeout}ms`);
+}
+
+/**
+ * Set to false the first time Judge0 refuses `wait=true`.
+ *
+ * `wait` is gated by `ENABLE_WAIT_RESULT` in Judge0's own configuration, so a
+ * deployment can reject it. Remembering the refusal costs one wasted request per
+ * process instead of one per execution.
+ */
+let waitSupported = true;
+
+/** Judge0 answers 4xx — not 5xx — when `wait=true` is disabled. */
+function isWaitRejected(err: unknown): boolean {
+  if (!(err instanceof AppError)) return false;
+  const status = err.details?.status;
+  return typeof status === 'number' && status >= 400 && status < 500;
+}
+
+/**
+ * Submit code and return the finished result.
+ *
+ * Prefers `wait=true`, which holds the Judge0 request open until the sandbox
+ * exits and answers with the result directly. Polling instead cost one POST plus
+ * a GET every second — 10-20 extra HTTP round trips per run, each one also a
+ * rate-limiter hit and a Redis lookup on our side — and it added up to a second
+ * of latency after the code had already finished, since the result only surfaced
+ * on the next tick of the poll.
+ */
+export async function executeCode(
+  language: SupportedLanguage,
+  code: string,
+  stdin?: string,
+): Promise<ExecutionResult> {
+  if (waitSupported) {
+    const body = buildSubmission(language, code, stdin);
+    try {
+      const result = await judge0Fetch<Judge0Result>(
+        '/submissions?base64_encoded=false&wait=true',
+        { method: 'POST', body: JSON.stringify(body) },
+      );
+      logger.debug('Judge0 synchronous submission completed', {
+        token: result.token,
+        status: result.status.description,
+      });
+      return toExecutionResult(result);
+    } catch (err) {
+      if (!isWaitRejected(err)) throw err;
+      waitSupported = false;
+      logger.warn('Judge0 rejected wait=true; polling for the rest of this process', {
+        error: (err as Error).message,
+      });
+    }
+  }
+
+  return pollUntilComplete(await submitCode(language, code, stdin));
 }

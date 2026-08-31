@@ -137,7 +137,12 @@ export default function RoomPage() {
   // Language
   const currentVfsFile = files.find((f) => f.path === currentFile);
   const language = (currentVfsFile?.language ?? 'python') as SupportedLanguage;
-  const code = (currentFile && doc ? getYText(currentFile).toString() : ytext?.toString()) ?? '';
+  // Read the document only when something asks for it. Held as a value, this
+  // stringified the entire file on every render of the page.
+  const getCode = useCallback(
+    () => (currentFile && doc ? getYText(currentFile).toString() : ytext?.toString()) ?? '',
+    [currentFile, doc, ytext, getYText],
+  );
 
   // AI code markers state (for amber gutter)
   const [aiCodeMarkers, setAiCodeMarkers] = useState<Array<{
@@ -173,14 +178,14 @@ export default function RoomPage() {
     setExecError(null);
     setExecResult(null);
     try {
-      const result = await executeCode(language, code, undefined, nanoid);
+      const result = await executeCode(language, getCode(), undefined, nanoid);
       setExecResult(result);
     } catch (err) {
       setExecError((err as Error).message || 'Execution failed');
     } finally {
       setIsRunning(false);
     }
-  }, [language, code, isRunning, nanoid]);
+  }, [language, getCode, isRunning, nanoid]);
 
   // Ctrl+Enter to run
   useEffect(() => {
@@ -292,6 +297,7 @@ export default function RoomPage() {
             remoteUsers={remoteUsers}
             filename={(currentVfsFile?.path.split('/').pop()) ?? 'main.py'}
             aiCodeMarkers={aiCodeMarkers}
+            roomNanoid={nanoid}
           />
         </div>
 
@@ -322,7 +328,7 @@ export default function RoomPage() {
           </div>
 
           {sidebarTab === 'chat' && <ChatPanel nanoid={nanoid} />}
-          {sidebarTab === 'ai' && <AIPanel code={code} language={language} roomNanoid={nanoid} onInsertCode={handleAiInsertCode} />}
+          {sidebarTab === 'ai' && <AIPanel getCode={getCode} language={language} roomNanoid={nanoid} onInsertCode={handleAiInsertCode} />}
           {sidebarTab === 'contributions' && (
             <ContributionPanel
               requests={requests}
@@ -356,8 +362,9 @@ export default function RoomPage() {
       </div>
 
       {/* ─── Bottom Panel ───────────────────────────────── */}
+      {/* No time callback: a fresh arrow per render restarted the timeline's animation loop. */}
       {!isSpectator && (
-        <RecordingTimeline roomNanoid={nanoid} onTimeChange={() => {}} />
+        <RecordingTimeline roomNanoid={nanoid} />
       )}
       <ExecutionPanel result={execResult} error={execError} isRunning={isRunning} onRetry={handleRun} />
 

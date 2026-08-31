@@ -11,6 +11,9 @@ const { mockSupabase } = vi.hoisted(() => ({
 
 vi.mock('../services/supabase.js', () => ({
   supabase: mockSupabase,
+  // Unset SUPABASE_READ_URL means reads land on the primary, so both names are the
+  // same client here — exactly as in a deployment with no replica.
+  supabaseRead: mockSupabase,
 }));
 
 vi.mock('../services/clerk.js', () => ({
@@ -22,6 +25,7 @@ vi.mock('../services/redis.js', () => ({
     zincrby: vi.fn().mockResolvedValue('OK'),
     zrevrange: vi.fn().mockResolvedValue([]),
     zscore: vi.fn().mockResolvedValue(null),
+    zmscore: vi.fn().mockResolvedValue([]),
     expire: vi.fn().mockResolvedValue(1),
   },
 }));
@@ -136,5 +140,69 @@ describe('Room Discovery', () => {
 
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
+  });
+
+  // ─── Search term sanitization ─────────────────────────────────
+  // `or=(...)` is a grammar, so anything interpolated into it has to be stripped
+  // of the characters that grammar reserves.
+
+  describe('sanitizeSearchTerm', () => {
+    const cases: [string, string, string][] = [
+      ['plain text through untouched', 'react hooks', 'react hooks'],
+      ['a dot becomes a single-char wildcard', 'node.js', 'node_js'],
+      ['condition separators neutralized', 'a,room_type.eq.private', 'a_room_type_eq_private'],
+      ['group parens neutralized', 'a)or(id.neq.0', 'a_or_id_neq_0'],
+      ['LIKE wildcards neutralized', '%_%', '___'],
+      ['PostgREST star wildcard neutralized', '*', '_'],
+      ['quote and backslash neutralized', 'a"b\\c', 'a_b_c'],
+      ['apostrophes preserved', "O'Reilly", "O'Reilly"],
+      ['control characters flattened', 'a\nb', 'a b'],
+    ];
+
+    it.each(cases)('%s', async (_label, input, expected) => {
+      const { sanitizeSearchTerm } = await import('../services/discovery.js');
+      expect(sanitizeSearchTerm(input)).toBe(expected);
+    });
+
+    it('rejects non-string input', async () => {
+      const { sanitizeSearchTerm } = await import('../services/discovery.js');
+      // `?q=a&q=b` gives an array, `?q[x]=1` an object.
+      expect(sanitizeSearchTerm(['a', 'b'])).toBeNull();
+      expect(sanitizeSearchTerm({ x: '1' })).toBeNull();
+      expect(sanitizeSearchTerm(undefined)).toBeNull();
+    });
+
+    it('rejects a blank term', async () => {
+      const { sanitizeSearchTerm } = await import('../services/discovery.js');
+      expect(sanitizeSearchTerm('   ')).toBeNull();
+    });
+
+    it('caps the term length', async () => {
+      const { sanitizeSearchTerm } = await import('../services/discovery.js');
+      expect(sanitizeSearchTerm('x'.repeat(500))).toHaveLength(80);
+    });
+  });
+
+  it('does not let a search term forge filter conditions', async () => {
+    const mockChain = {
+      select: vi.fn(() => mockChain),
+      eq: vi.fn(() => mockChain),
+      is: vi.fn(() => mockChain),
+      or: vi.fn((_filter: string) => mockChain),
+      order: vi.fn(() => mockChain),
+      range: vi.fn(() => mockChain),
+      then: vi.fn((resolve: (v: unknown) => unknown) => resolve({ data: [], error: null })),
+    };
+    mockSupabase.from = vi.fn(() => mockChain);
+
+    const injection = 'x,room_type.eq.private,title.ilike.';
+    const res = await request(app).get(
+      `/api/v1/rooms/discover?q=${encodeURIComponent(injection)}`,
+    );
+
+    expect(res.status).toBe(200);
+    const filter = mockChain.or.mock.calls[0]?.[0];
+    // Exactly two conditions, both ilike, both on the columns we chose.
+    expect(filter).toBe('title.ilike.%x_room_type_eq_private_title_ilike_%,description.ilike.%x_room_type_eq_private_title_ilike_%');
   });
 });

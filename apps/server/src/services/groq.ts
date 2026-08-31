@@ -11,6 +11,7 @@
 import Groq from 'groq-sdk';
 import { config } from '../lib/config.js';
 import { logger } from '../lib/logger.js';
+import { estimateTokens } from './aiUsage.js';
 
 // ─── Groq Client ───────────────────────────────────────────────
 
@@ -65,6 +66,14 @@ export interface GhostTextRequest {
 export interface GhostTextResponse {
   completion: string;
   cached: boolean;
+  /**
+   * Tokens billed for this completion — Groq's own `usage.total_tokens` where the
+   * response carries it, a chars/4 estimate otherwise, and 0 for a cache hit,
+   * which costs nothing upstream. Ghost text was absent from `ai_usage_logs`
+   * entirely, so it contributed nothing to the per-room cost or academic
+   * integrity picture despite being the highest-frequency AI feature.
+   */
+  tokens: number;
 }
 
 // ─── Cache (keyed by hash of last 200 chars + language) ────────
@@ -97,7 +106,7 @@ export async function getCompletion(
   const cached = completionCache.get(cacheKey);
   if (cached) {
     logger.debug('Ghost text cache hit', { language, cacheSize: completionCache.size });
-    return { completion: cached, cached: true };
+    return { completion: cached, cached: true, tokens: 0 };
   }
 
   // Cancel any existing request for this user
@@ -157,11 +166,15 @@ Completion:`;
       cacheSize: completionCache.size,
     });
 
-    return { completion: cleaned, cached: false };
+    return {
+      completion: cleaned,
+      cached: false,
+      tokens: completion.usage?.total_tokens ?? estimateTokens(systemPrompt + userPrompt + cleaned),
+    };
   } catch (err) {
     // AbortError means a newer request replaced this one — not an error
     if ((err as Error).name === 'AbortError') {
-      return { completion: '', cached: false };
+      return { completion: '', cached: false, tokens: 0 };
     }
 
     logger.error('Groq completion error', { error: (err as Error).message });
@@ -176,21 +189,27 @@ Completion:`;
 /**
  * Stream a code completion via SSE.
  * Writes to the response as tokens arrive.
+ *
+ * `logId` rides along in the terminal SSE frame so the client can report an
+ * acceptance against the `ai_usage_logs` row this completion is recorded under —
+ * the stream is finished and the response closed by the time the caller could
+ * hand it over any other way. Returns what the completion cost, for that row.
  */
 export async function streamCompletion(
   request: GhostTextRequest,
   res: import('express').Response,
   userId?: string,
-): Promise<void> {
+  logId?: string,
+): Promise<GhostTextResponse> {
   const { contextBefore, language } = request;
 
   // Check cache first
   const cacheKey = hashContext(contextBefore, language);
   const cached = completionCache.get(cacheKey);
   if (cached) {
-    res.write(`data: ${JSON.stringify({ token: cached, done: true })}\n\n`);
+    res.write(`data: ${JSON.stringify({ token: cached, done: true, log_id: logId })}\n\n`);
     res.end();
-    return;
+    return { completion: cached, cached: true, tokens: 0 };
   }
 
   // Cancel any existing request for this user
@@ -222,8 +241,13 @@ export async function streamCompletion(
     });
 
     let fullCompletion = '';
+    let reportedTokens = 0;
 
     for await (const chunk of stream) {
+      // Groq attaches usage to the final chunk when it reports it at all.
+      const total = chunk.x_groq?.usage?.total_tokens;
+      if (typeof total === 'number' && total > 0) reportedTokens = total;
+
       const token = chunk.choices[0]?.delta?.content ?? '';
       if (token) {
         fullCompletion += token;
@@ -236,16 +260,23 @@ export async function streamCompletion(
       completionCache.set(cacheKey, fullCompletion.trim());
     }
 
-    res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
+    res.write(`data: ${JSON.stringify({ done: true, log_id: logId })}\n\n`);
     res.end();
+
+    return {
+      completion: fullCompletion.trim(),
+      cached: false,
+      tokens: reportedTokens > 0 ? reportedTokens : estimateTokens(contextBefore + fullCompletion),
+    };
   } catch (err) {
     if ((err as Error).name === 'AbortError') {
       res.end();
-      return;
+      return { completion: '', cached: false, tokens: 0 };
     }
     logger.error('Groq streaming error', { error: (err as Error).message });
     res.write(`data: ${JSON.stringify({ error: 'Completion failed', done: true })}\n\n`);
     res.end();
+    return { completion: '', cached: false, tokens: 0 };
   } finally {
     if (userId) {
       activeRequests.delete(userId);
