@@ -951,6 +951,14 @@ router.patch('/:nanoid/members/:userId', requireAuth, async (req, res, next) => 
 
     const targetUserId = req.params.userId as string;
 
+    if (targetUserId === room.owner_id) {
+      res.status(400).json({
+        success: false,
+        error: { code: 'CANNOT_CHANGE_OWNER_ROLE', message: 'Cannot change the room owner role' },
+      });
+      return;
+    }
+
     const { data: updatedMembers, error } = await supabase
       .from('room_members')
       .update({ role })

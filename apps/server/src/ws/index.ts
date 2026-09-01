@@ -9,7 +9,6 @@ import { handleYjsConnection, validateRoomAccess } from './yjsHandler.js';
 import { handleShadowConnection } from './shadowHandler.js';
 import { handleChallengeConnection } from './challengeHandler.js';
 import { handleChatEvent, registerChatClient, unregisterChatClient } from './chatHandler.js';
-import { resolveAuth } from './auth.js';
 
 /**
  * Handle an incoming WebSocket upgrade.
@@ -74,6 +73,7 @@ export async function handleWsConnection(ws: WebSocket, req: IncomingMessage): P
       return;
     }
 
+    const dbRoomId = access.room.id;
     const { dbUserId: userId, username, avatarUrl } = access.user;
 
     // Register the chat client
@@ -83,7 +83,9 @@ export async function handleWsConnection(ws: WebSocket, req: IncomingMessage): P
     ws.on('message', (data) => {
       try {
         const parsed = JSON.parse(data.toString());
-        handleChatEvent(ws, parsed, roomNanoid, userId, username, avatarUrl);
+        void handleChatEvent(ws, parsed, roomNanoid, dbRoomId, userId, username, avatarUrl).catch((err) => {
+          logger.error('Error handling chat event', { error: (err as Error).message, room: roomNanoid });
+        });
       } catch {
         // Ignore malformed messages
       }

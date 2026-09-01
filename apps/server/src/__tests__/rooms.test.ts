@@ -5,7 +5,7 @@ import express from 'express';
 // ─── Mocks — vi.hoisted runs before vi.mock factories ───
 
 const { mockSupabase } = vi.hoisted(() => ({
-  mockSupabase: { from: vi.fn() },
+  mockSupabase: { from: vi.fn(), rpc: vi.fn() },
 }));
 
 vi.mock('../services/supabase.js', () => ({
@@ -102,6 +102,7 @@ function makeDb(results: Array<unknown>) {
   };
 
   mockSupabase.from.mockReturnValue(chain);
+  mockSupabase.rpc.mockReturnValue(chain);
   return chain;
 }
 
@@ -275,7 +276,7 @@ describe('Room System — HTTP Integration', () => {
     it('PATCH members/:userId — changes role', async () => {
       makeDb([
         { data: roomForCaller('owner'), error: null },
-        { data: null, error: null },
+        { data: [{ id: 'm2' }], error: null },
       ]);
 
       const res = await request(app)

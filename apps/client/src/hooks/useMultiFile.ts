@@ -40,13 +40,25 @@ export function useMultiFile({ nanoid, yDoc }: UseMultiFileOptions): UseMultiFil
 
     const updateFilesFromVfs = () => {
       const keys = Array.from(vfs.keys());
-      if (keys.length === 0) return;
+      if (keys.length === 0) {
+        openFilesRef.current.clear();
+        setFiles([]);
+        return;
+      }
 
       // Ensure open files list includes remote files if we don't have local open files yet,
       // or synchronize existing open files with valid VFS keys
       setFiles((prev) => {
         const prevMap = new Map(prev.map((f) => [f.path, f]));
         const updated: VfsEntry[] = [];
+        const validKeys = new Set(keys);
+
+        // Keep openFilesRef clean of deleted keys
+        for (const openPath of openFilesRef.current) {
+          if (!validKeys.has(openPath)) {
+            openFilesRef.current.delete(openPath);
+          }
+        }
 
         for (const path of keys) {
           const existing = prevMap.get(path);

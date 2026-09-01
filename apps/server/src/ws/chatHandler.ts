@@ -5,7 +5,7 @@
  * Emoji reactions can be toggled on/off.
  */
 import crypto from 'node:crypto';
-import type { WebSocket } from 'ws';
+import { WebSocket } from 'ws';
 import { supabase } from '../services/supabase.js';
 import { logger } from '../lib/logger.js';
 
@@ -14,7 +14,8 @@ import { logger } from '../lib/logger.js';
 interface ChatMessage {
   type: 'chat:message';
   payload: {
-    roomId: string;
+    roomNanoid: string;
+    dbRoomId: string;
     content: string;
     userId?: string;
     username?: string;
@@ -59,7 +60,7 @@ const QUICK_REACTIONS = ['👍', '❤️', '😂', '🎉', '🔥', '🚀', '👏
 
 interface QueuedMessage {
   id: string;
-  roomId: string;
+  dbRoomId: string;
   userId: string | null;
   content: string;
   createdAt: string;
@@ -90,22 +91,22 @@ function enforceQueueCap(): void {
 
 export function queueMessageSave(
   id: string,
-  roomId: string,
+  dbRoomId: string,
   userId: string | null,
   content: string,
   createdAt: string,
 ): void {
-  messageQueue.push({ id, roomId, userId, content, createdAt });
+  messageQueue.push({ id, dbRoomId, userId, content, createdAt });
   enforceQueueCap();
   scheduleMessageFlush();
 }
 
-function scheduleMessageFlush(): void {
-  if (messageQueue.length === 0) return;
+function scheduleMessageFlush(delayMs: number = 100): void {
+  if (messageQueue.length === 0 || flushTimer) return;
   flushTimer = setTimeout(async () => {
     flushTimer = null;
     await flushMessageQueue();
-  }, 100); // 100ms micro-batch window
+  }, delayMs);
 }
 
 export async function flushMessageQueue(): Promise<void> {
@@ -124,7 +125,7 @@ export async function flushMessageQueue(): Promise<void> {
       try {
         const rows = batch.map((m) => ({
           id: m.id,
-          room_id: m.roomId,
+          room_id: m.dbRoomId,
           user_id: m.userId,
           content: m.content.slice(0, MAX_MESSAGE_LENGTH),
           created_at: m.createdAt,
@@ -133,13 +134,18 @@ export async function flushMessageQueue(): Promise<void> {
         if (error) {
           logger.error('Failed to batch save chat messages — re-queuing', { error: error.message, count: batch.length });
           // BUG-031 fix: re-queue failed messages so they aren't permanently lost
-          messageQueue.push(...batch);
+          messageQueue.unshift(...batch);
           enforceQueueCap();
+          // Break out of the loop on error to avoid tight spin and schedule retry
+          scheduleMessageFlush(2000);
+          break;
         }
       } catch (err) {
         logger.error('Chat batch insert threw — re-queuing', { error: (err as Error).message });
-        messageQueue.push(...batch);
+        messageQueue.unshift(...batch);
         enforceQueueCap();
+        scheduleMessageFlush(2000);
+        break;
       }
     }
   } finally {
@@ -177,7 +183,7 @@ setInterval(() => {
     if (fresh.length === 0) reactionRateLimits.delete(key);
     else reactionRateLimits.set(key, fresh);
   }
-}, 60_000);
+}, 60_000).unref();
 
 // ─── Reactions ──────────────────────────────────────────────────
 
@@ -240,6 +246,7 @@ export async function handleChatEvent(
   ws: WebSocket,
   parsed: unknown,
   roomNanoid: string,
+  dbRoomId: string,
   userId: string | null,
   username: string,
   avatarUrl: string,
@@ -250,7 +257,8 @@ export async function handleChatEvent(
   if (event.type === 'chat:message') {
     const rawPayload = (event.payload as Record<string, unknown>) ?? {};
     await handleTextMessage(ws, {
-      roomId: roomNanoid,
+      roomNanoid,
+      dbRoomId,
       content: typeof rawPayload.content === 'string' ? rawPayload.content : '',
       userId: userId ?? undefined,
       username,
@@ -261,7 +269,7 @@ export async function handleChatEvent(
     await handleReaction(ws, {
       messageId: typeof rawPayload.messageId === 'string' ? rawPayload.messageId : '',
       emoji: typeof rawPayload.emoji === 'string' ? rawPayload.emoji : '',
-      userId: userId ?? 'anonymous',
+      userId: typeof rawPayload.userId === 'string' ? rawPayload.userId : (userId ?? undefined),
     });
   }
 }
@@ -270,7 +278,7 @@ async function handleTextMessage(
   ws: WebSocket,
   payload: ChatMessage['payload'],
 ): Promise<void> {
-  const { roomId, content, userId, username, avatarUrl } = payload;
+  const { roomNanoid, dbRoomId, content, userId, username, avatarUrl } = payload;
 
   if (!content || typeof content !== 'string') return;
   const trimmed = content.trim();
@@ -292,28 +300,28 @@ async function handleTextMessage(
   const messageId = crypto.randomUUID();
   const createdAt = new Date().toISOString();
 
-  // Micro-batch persistence
-  queueMessageSave(messageId, roomId, userId ?? null, trimmed, createdAt);
+  // Micro-batch persistence using DB UUID room_id
+  queueMessageSave(messageId, dbRoomId, userId ?? null, trimmed, createdAt);
 
-  // Broadcast to all room clients
+  // Broadcast to all room clients using snake_case contract consistent with REST /messages
   const broadcast = JSON.stringify({
     type: 'chat:message',
     payload: {
       id: messageId,
-      roomId,
-      userId: userId ?? null,
+      room_id: roomNanoid,
+      user_id: userId ?? null,
       username: username ?? 'Anonymous',
-      avatarUrl: avatarUrl ?? '',
+      avatar_url: avatarUrl ?? '',
       content: trimmed,
-      createdAt,
-      reactions: {},
+      created_at: createdAt,
+      reactions: [],
     },
   });
 
-  const clients = roomClients[roomId];
+  const clients = roomClients[roomNanoid];
   if (clients) {
     for (const client of clients) {
-      if (client.ws.readyState === ws.OPEN) {
+      if (client.ws.readyState === WebSocket.OPEN) {
         try {
           client.ws.send(broadcast);
         } catch {
@@ -361,7 +369,7 @@ async function handleReaction(
   const clients = roomClients[clientInfo.roomId];
   if (clients) {
     for (const c of clients) {
-      if (c.ws.readyState === ws.OPEN) {
+      if (c.ws.readyState === WebSocket.OPEN) {
         try {
           c.ws.send(broadcast);
         } catch {
