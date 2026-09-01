@@ -1,3 +1,5 @@
+// Must be the first import so Sentry patches http/ws before anything loads.
+import './lib/instrument.js';
 import http from 'node:http';
 import express from 'express';
 import cors from 'cors';
@@ -6,6 +8,7 @@ import { WebSocketServer } from 'ws';
 import { config, validateConfig } from './lib/config.js';
 import { logger } from './lib/logger.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
+import * as Sentry from '@sentry/node';
 import { clerkAuth } from './middleware/auth.js';
 import { rateLimit } from './middleware/rateLimit.js';
 import apiRoutes from './routes/index.js';
@@ -115,9 +118,20 @@ app.use(
 
 app.use('/api/v1', apiRoutes);
 
+// Sentry connectivity check — throws so the event flows through
+// setupExpressErrorHandler below. Never exposed in production.
+if (config.node_env !== 'production') {
+  app.get('/debug-sentry', function mainHandler() {
+    throw new Error('My first Sentry error!');
+  });
+}
+
 // ─── Error Handling ──────────────────────────────────────────
 
 app.use(notFoundHandler);
+// Captures errors reaching it, then forwards to our own errorHandler for the
+// client-facing response. No-op when Sentry is not initialized (no SENTRY_DSN).
+Sentry.setupExpressErrorHandler(app);
 app.use(errorHandler);
 
 // ─── WebSocket Server ────────────────────────────────────────

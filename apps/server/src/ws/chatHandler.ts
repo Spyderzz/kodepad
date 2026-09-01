@@ -179,6 +179,10 @@ export function handleChatEvent(
   }
 }
 
+// Per-user rate limiting for chat messages (max 5 per second)
+const messageRateLimits = new Map<string, number[]>();
+const MESSAGE_RATE_LIMIT = 5; // max messages per second per user
+
 export function handleChatMessage(
   ws: WebSocket,
   msg: ChatMessage,
@@ -193,6 +197,15 @@ export function handleChatMessage(
   // BUG-048 fix: strip HTML tags to prevent stored XSS
   content = content.replace(/<[^>]*>/g, '');
   if (!content) return;
+
+  // Rate-limit message sending per user/socket
+  const rateLimitKey = userId ?? (ws as unknown as { _socketId?: string })._socketId ?? roomId;
+  const now = Date.now();
+  const timestamps = messageRateLimits.get(rateLimitKey) ?? [];
+  const recent = timestamps.filter((t) => now - t < 1000);
+  if (recent.length >= MESSAGE_RATE_LIMIT) return; // Silently drop excess spam
+  recent.push(now);
+  messageRateLimits.set(rateLimitKey, recent);
 
   const clients = roomClients[roomId];
   if (!clients) return;
@@ -321,6 +334,28 @@ export function unregisterChatClient(ws: WebSocket): void {
       }
     }
     wsToClient.delete(ws);
+  }
+}
+
+/**
+ * Disconnect any active chat WebSocket connections for a user in a room (e.g. after ban).
+ */
+export function disconnectChatUser(roomId: string, userId: string): void {
+  const clients = roomClients[roomId];
+  if (!clients) return;
+  for (const client of [...clients]) {
+    if (client.userId === userId) {
+      try {
+        client.ws.close(4003, 'Banned from room');
+      } catch {
+        // Socket error
+      }
+      clients.delete(client);
+      wsToClient.delete(client.ws);
+    }
+  }
+  if (clients.size === 0) {
+    delete roomClients[roomId];
   }
 }
 

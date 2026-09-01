@@ -57,6 +57,28 @@ pooler and the runner refuses to start unless you pass `npm run migrate -- --all
 `replica`, and `dependencies.postgres_pool` is `not_configured`, `ok` or `unhealthy`. Only
 a configured-but-failing pool makes the endpoint unhealthy.
 
+### Monitoring
+
+Both monitors are optional and inert until their env vars are set — no DSN or license key
+means zero network calls and unchanged behaviour.
+
+| Variable | Where | Effect when set |
+|----------|-------|-----------------|
+| `SENTRY_DSN` | root `.env` | Server-side error tracking and request tracing. Errors flow through `Sentry.setupExpressErrorHandler` before the JSON error handler, so responses are unchanged. |
+| `VITE_SENTRY_DSN` | `apps/client/.env` | Client error tracking plus a React error boundary around the app. |
+| `NEW_RELIC_LICENSE_KEY` | root `.env` | Node APM for the server. The agent loads via PM2's `node_args` (`-r newrelic --experimental-loader newrelic/esm-loader.mjs`) and reads the key itself; config lives in `newrelic.cjs` at the repo root. |
+| `NEW_RELIC_APP_NAME` | root `.env` | Overrides the default APM app name `kodepad-server`. |
+
+VPS infrastructure monitoring (CPU/RAM/disk) runs on the host itself, not in this repo:
+
+```bash
+curl -sS https://download.newrelic.com/infrastructure_agent/install/linux.sh | bash
+echo "license_key: <your key>" | sudo tee /etc/newrelic-infra.yml
+sudo systemctl enable --now newrelic-infra
+```
+
+The host shows up under Infrastructure within a few minutes of the service starting.
+
 ### Project Structure
 
 ```

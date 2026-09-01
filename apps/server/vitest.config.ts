@@ -11,6 +11,7 @@ export default defineConfig({
     globals: true,
     environment: 'node',
     include: ['src/**/*.test.ts'],
+    setupFiles: ['src/__tests__/setup.ts'],
     // Suites that build an Express app in beforeAll pull the whole route graph
     // through the transform pipeline. Cold collection of that graph can exceed
     // the 10s default when several workers do it at once, which surfaced as

@@ -689,6 +689,15 @@ export interface ServerConfig {
     url: string;
   };
 
+  sentry: {
+    dsn: string;
+    traces_sample_rate: number;
+  };
+
+  newrelic: {
+    license_key: string;
+  };
+
   judge0: {
     url: string;
     auth_token: string;
@@ -729,6 +738,111 @@ export interface ServerConfig {
     access_key: string;
     secret_key: string;
     cdn_url: string;
+  };
+
+  mcp: {
+    enabled: boolean;
+    github_enabled: boolean;
+    context7_enabled: boolean;
+    context7_url: string;
+    connect_timeout_ms: number;
+    max_context_tokens: number;
+    max_tool_rounds: number;
+    tool_call_timeout_ms: number;
+    tool_budget_ms: number;
+    max_tool_response_tokens: number;
+    /** Health check interval for remote servers. 0 = disabled. */
+    health_check_interval_ms: number;
+    /** Max tool calls per user per minute. */
+    user_tool_rate_limit: number;
+    /** Allow room owners to register their own MCP servers (HTTP/SSE only). */
+    allow_user_servers: boolean;
+    /** Max user-registered servers per room. */
+    max_user_servers: number;
+    /** Comma-separated hostnames that user-registered servers can connect to. Empty = no connections allowed. */
+    allowed_hosts: string[];
+  };
+}
+
+// ─── MCP Tool Host (Phase 5) ──────────────────────────────────────
+
+export type McpTransportType = 'in-process' | 'stdio' | 'sse' | 'http';
+
+export type McpServerHealth = 'ready' | 'connecting' | 'failed' | 'disabled';
+
+export interface McpServerStatus {
+  name: string;
+  transport: McpTransportType;
+  health: McpServerHealth;
+  tool_count: number;
+  endpoint?: string;
+  last_error?: string;
+}
+
+export interface McpToolInvocation {
+  server: string;
+  tool: string;
+  summary: string;
+  duration_ms: number;
+  cached: boolean;
+  ok: boolean;
+  result_bytes: number;
+}
+
+export interface AiToolFrame {
+  tool: {
+    server: string;
+    name: string;
+    label: string;
+    phase: 'start' | 'done' | 'error' | 'cached' | 'reasoning';
+    seq: number;
+    duration_ms?: number;
+  };
+}
+
+export interface AiContextFrame {
+  context: {
+    tools_used: McpToolInvocation[];
+    rounds: number;
+    tool_ms: number;
+    truncated: boolean;
+    budget_exhausted: boolean;
+    context_tokens_used: number;
+  };
+}
+
+export interface McpContextStatus {
+  enabled: boolean;
+  servers: McpServerStatus[];
+  tools: Array<{ name: string; server: string; description: string }>;
+  limits: {
+    max_tool_rounds: number;
+    tool_budget_ms: number;
+    max_tool_response_tokens: number;
+  };
+}
+
+// ─── Enterprise MCP Server Registry (Phase 5.8) ──────────────────────
+
+export interface RoomMcpOverride {
+  name: string;
+  url: string;
+  transport: 'http' | 'sse';
+  enabled: boolean;
+}
+
+export interface McpRegistryStatus {
+  room_servers: Array<{
+    name: string;
+    url: string;
+    transport: string;
+    healthy: boolean;
+    tool_count: number;
+    last_error?: string;
+  }>;
+  limits: {
+    max_servers: number;
+    allowed_hosts: string[];
   };
 }
 
@@ -864,6 +978,20 @@ export interface AiSessionReport {
     code: string;
     generated_at: string;
   }>;
+  /** Absent when no generation in the window used tools. */
+  context_sources?: {
+    total_tool_calls: number;
+    cached_calls: number;
+    total_tool_ms: number;
+    /** Grouped and counted, most-used first. */
+    by_source: Array<{
+      server: string;
+      tool: string;
+      calls: number;
+      /** Distinct redacted targets — file paths, library names. Capped at 20. */
+      targets: string[];
+    }>;
+  };
 }
 
 export interface AiReportPdfRequest {

@@ -186,7 +186,7 @@ function MonacoEditor({
     if (yDoc) {
       const ytext = yDoc.getText('code');
       const awareness = provider ? provider.awareness : undefined;
-      const binding = new MonacoBinding(ytext, model!, new Set(), awareness);
+      const binding = new MonacoBinding(ytext, model!, new Set([editor]), awareness);
       bindingRef.current = binding;
     }
 

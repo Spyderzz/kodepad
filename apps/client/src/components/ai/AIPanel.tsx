@@ -5,6 +5,8 @@
 import { useState, useRef, useCallback } from 'react';
 import { useAuth } from '@clerk/clerk-react';
 import { getSessionToken } from '../../services/api';
+import { useAiContext } from '../../hooks/useAiContext';
+import { AiContextInspector } from './AiContextInspector';
 
 interface AIPanelProps {
   /**
@@ -28,6 +30,8 @@ export function AIPanel({ getCode, language, roomNanoid, onInsertCode }: AIPanel
   const [error, setError] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState('');
   const abortRef = useRef<AbortController | null>(null);
+  const ctx = useAiContext();
+  const { onToolFrame, onContextFrame, reset: ctxReset } = ctx;
 
   const streamAI = useCallback(async (feature: AIFeature, extraBody: Record<string, unknown> = {}) => {
     const code = getCode();
@@ -36,6 +40,7 @@ export function AIPanel({ getCode, language, roomNanoid, onInsertCode }: AIPanel
     setResponse('');
     setError(null);
     setStreaming(true);
+    ctxReset();
 
     try {
       const token = await getSessionToken();
@@ -80,7 +85,16 @@ export function AIPanel({ getCode, language, roomNanoid, onInsertCode }: AIPanel
         if (data === '[DONE]') return false;
 
         try {
-          const parsed = JSON.parse(data) as { token?: string; error?: string; done?: boolean };
+          const parsed = JSON.parse(data) as {
+            token?: string;
+            error?: string;
+            done?: boolean;
+            tool?: import('@kodepad/shared').AiToolFrame['tool'];
+            context?: import('@kodepad/shared').AiContextFrame['context'];
+          };
+          // MCP tool/context frames — processed but not appended to text.
+          if (parsed.tool) { onToolFrame(parsed.tool); return true; }
+          if (parsed.context) { onContextFrame(parsed.context); return true; }
           if (parsed.token) {
             fullText += parsed.token;
             setResponse(fullText);
@@ -120,7 +134,7 @@ export function AIPanel({ getCode, language, roomNanoid, onInsertCode }: AIPanel
       setStreaming(false);
       abortRef.current = null;
     }
-  }, [getCode, language, roomNanoid]);
+  }, [getCode, language, roomNanoid, onToolFrame, onContextFrame, ctxReset]);
 
   function handleInsert() {
     if (response && onInsertCode) onInsertCode(response);
@@ -146,7 +160,7 @@ export function AIPanel({ getCode, language, roomNanoid, onInsertCode }: AIPanel
           <button
             key={feat}
             onClick={() => {
-              if (feat === 'fix') { setErrorMessage(''); streamAI('fix', { error: errorMessage || undefined }); }
+              if (feat === 'fix') { setErrorMessage(''); streamAI('fix', { errorMessage: errorMessage || undefined }); }
               else streamAI(feat);
             }}
             disabled={!isSignedIn || streaming}
@@ -185,17 +199,32 @@ export function AIPanel({ getCode, language, roomNanoid, onInsertCode }: AIPanel
 
         {streaming && !response && (
           <div className="flex items-center justify-center py-10">
-            <div className="flex items-center gap-2.5">
-              <div className="h-5 w-5 animate-spin rounded-full border-2 border-brand-500 border-t-transparent" />
-              <span className="text-xs text-surface-500">Thinking...</span>
-            </div>
+            {ctx.running ? (
+              <div className="flex items-center gap-2">
+                <div className="h-4 w-4 animate-spin rounded-full border-2 border-brand-500 border-t-transparent" />
+                <span className="rounded-full bg-brand-500/10 px-2 py-0.5 text-[10px] font-medium text-brand-300">
+                  {ctx.running.label}...
+                </span>
+              </div>
+            ) : (
+              <div className="flex items-center gap-2.5">
+                <div className="h-5 w-5 animate-spin rounded-full border-2 border-brand-500 border-t-transparent" />
+                <span className="text-xs text-surface-500">Thinking...</span>
+              </div>
+            )}
           </div>
         )}
 
         {response && (
           <div className="whitespace-pre-wrap font-mono text-xs leading-relaxed text-surface-200">
             {response}
-            {streaming && <span className="inline-block h-3.5 w-1.5 animate-pulse bg-brand-400 ml-0.5 rounded-sm" />}
+            {streaming && ctx.running && (
+              <span className="ml-2 inline-flex items-center gap-1 rounded-full bg-brand-500/10 px-1.5 py-0.5 align-middle text-[9px] font-medium text-brand-300">
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-brand-400" />
+                {ctx.running.label}
+              </span>
+            )}
+            {streaming && !ctx.running && <span className="inline-block h-3.5 w-1.5 animate-pulse bg-brand-400 ml-0.5 rounded-sm" />}
           </div>
         )}
 
@@ -204,6 +233,12 @@ export function AIPanel({ getCode, language, roomNanoid, onInsertCode }: AIPanel
             {error}
           </div>
         )}
+
+        <AiContextInspector
+          activity={ctx.activity}
+          context={ctx.context}
+          contextTokensUsed={ctx.contextTokensUsed}
+        />
       </div>
 
       {/* Actions */}

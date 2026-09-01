@@ -1013,6 +1013,19 @@ router.delete('/:nanoid/members/:userId', requireAuth, async (req, res, next) =>
     }
 
     invalidateCachedRoom(nanoid);
+
+    // Disconnect active WebSockets (Yjs doc relay and chat) for the banned user
+    try {
+      const [{ disconnectUserFromRoom }, { disconnectChatUser }] = await Promise.all([
+        import('../ws/yjsHandler.js'),
+        import('../ws/chatHandler.js'),
+      ]);
+      disconnectUserFromRoom(nanoid, targetUserId);
+      disconnectChatUser(room.id, targetUserId);
+    } catch {
+      // Best-effort WebSocket disconnection
+    }
+
     res.json({ success: true, data: { message: 'Member banned' } });
   } catch (err: unknown) {
     const e = err as { statusCode?: number; code?: string; message?: string };
