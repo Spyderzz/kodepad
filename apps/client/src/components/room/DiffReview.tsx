@@ -61,7 +61,6 @@ export function DiffReview({ diff, requestId, onMerge, onClose, onApprove }: Dif
     setMerging(true);
     try {
       await onApprove(requestId);
-      await new Promise((r) => setTimeout(r, 300));
       await onMerge();
     } finally {
       setMerging(false);

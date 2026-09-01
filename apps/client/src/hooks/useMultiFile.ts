@@ -33,6 +33,43 @@ export function useMultiFile({ nanoid, yDoc }: UseMultiFileOptions): UseMultiFil
   const [currentFile, setCurrentFile] = useState<string | null>(null);
   const openFilesRef = useRef<Set<string>>(new Set());
 
+  // Observe Yjs VFS map changes from other clients
+  useEffect(() => {
+    if (!yDoc) return;
+    const vfs = yDoc.getMap('vfs');
+
+    const updateFilesFromVfs = () => {
+      const keys = Array.from(vfs.keys());
+      if (keys.length === 0) return;
+
+      // Ensure open files list includes remote files if we don't have local open files yet,
+      // or synchronize existing open files with valid VFS keys
+      setFiles((prev) => {
+        const prevMap = new Map(prev.map((f) => [f.path, f]));
+        const updated: VfsEntry[] = [];
+
+        for (const path of keys) {
+          const existing = prevMap.get(path);
+          if (existing) {
+            updated.push(existing);
+          } else {
+            updated.push({ path, language: detectLanguage(path), dirty: false });
+          }
+          openFilesRef.current.add(path);
+        }
+
+        return updated;
+      });
+    };
+
+    updateFilesFromVfs();
+    vfs.observe(updateFilesFromVfs);
+
+    return () => {
+      vfs.unobserve(updateFilesFromVfs);
+    };
+  }, [yDoc]);
+
   // Get or create a YText for a given file path
   const getYText = useCallback((path: string): Y.Text => {
     if (!yDoc) return new Y.Text(); // fallback

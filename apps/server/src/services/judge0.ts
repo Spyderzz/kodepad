@@ -136,6 +136,18 @@ function buildSubmission(
     source_code: code,
     language_id: languageId,
     stdin: stdin || '',
+    // ── Resource limits ──────────────────────────────────────
+    // These bound what Judge0 allows a single submission to consume.
+    // Without them, a malicious or buggy program could exhaust the
+    // host (CPU, memory, fork bomb). Values are generous enough for
+    // legitimate code while preventing resource exhaustion.
+    enable_per_process_and_per_thread_time_limit: true,
+    enable_per_process_and_per_thread_memory_limit: true,
+    max_cpu_time_limit: 5,                            // seconds
+    max_real_time_limit: 10,                           // seconds
+    max_memory_limit: 262_144,                         // KB (256 MB)
+    max_stack_limit: 65_536,                           // KB (64 MB)
+    max_processes_and_or_threads: 30,                 // prevents fork bombs
   };
 }
 

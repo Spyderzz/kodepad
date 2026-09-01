@@ -137,7 +137,11 @@ export class SpectatorDelay {
       return;
     }
 
-    this.pruneApplied(now);
+    try {
+      this.pruneApplied(now);
+    } catch (err) {
+      logger.error('Failed to prune applied spectator buffer', { error: (err as Error).message });
+    }
   }
 
   /**

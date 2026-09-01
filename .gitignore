@@ -53,3 +53,5 @@ temp/
 # ─── Editor data ─────────────────────────────────────
 .eslintcache
 .prettiercache
+
+graphify-out/

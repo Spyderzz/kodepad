@@ -15,6 +15,37 @@ import type { AwarenessUser, YjsUpdateOrigin } from '@kodepad/shared';
 
 const yDocsMap = yDocs as Map<string, WSSharedDoc | Y.Doc>;
 
+// ─── Rate Limiting ──────────────────────────────────────────────
+// Per-socket rate limiting for Yjs binary sync messages (updates, awareness).
+// Mitigates CRDT flooding / DoS from a single connection.
+// 150 messages per 10 seconds is generous for real typing (a keystroke fires
+// 1-2 updates) while throttling an attacker to ~15 msg/s.
+
+const YJS_MSG_LIMIT = 150;
+const YJS_MSG_WINDOW_MS = 10_000;
+const yjsRateLimits = new Map<WebSocket, number[]>();
+
+function isYjsRateLimited(ws: WebSocket): boolean {
+  const now = Date.now();
+  const timestamps = (yjsRateLimits.get(ws) ?? []).filter(
+    (t) => now - t < YJS_MSG_WINDOW_MS,
+  );
+  if (timestamps.length >= YJS_MSG_LIMIT) return true;
+  timestamps.push(now);
+  yjsRateLimits.set(ws, timestamps);
+  return false;
+}
+
+// Periodic cleanup of stale entries
+setInterval(() => {
+  const now = Date.now();
+  for (const [ws, timestamps] of yjsRateLimits) {
+    const fresh = timestamps.filter((t) => now - t < YJS_MSG_WINDOW_MS);
+    if (fresh.length === 0) yjsRateLimits.delete(ws);
+    else yjsRateLimits.set(ws, fresh);
+  }
+}, YJS_MSG_WINDOW_MS).unref();
+
 /**
  * Names under which a room's docs are registered in y-websocket's `docs` map.
  *
@@ -40,8 +71,39 @@ import { initRecording, recordUpdate, flushRecordingBuffer, finalizeRecording } 
 import {
   getOrLoadCachedRoomAccess,
   getOrLoadCachedRoomMeta,
+  invalidateCachedRoomAccess,
 } from '../lib/cache.js';
 import { resolveAuth } from './auth.js';
+import { ejectChatUser } from './chatHandler.js';
+
+// ─── Active WebSocket Connections Registry ───────────────────────
+
+/** Map of `${roomNanoid}:${userId}` -> Set<WebSocket> for active Yjs connections. */
+const activeYjsConnections = new Map<string, Set<WebSocket>>();
+
+export function ejectUserFromRoomLocal(roomNanoid: string, userId: string): void {
+  // Invalidate process-local access cache immediately
+  invalidateCachedRoomAccess(roomNanoid, userId);
+
+  // Eject Yjs WebSockets
+  const key = `${roomNanoid}:${userId}`;
+  const connections = activeYjsConnections.get(key);
+  if (connections) {
+    for (const ws of connections) {
+      try {
+        ws.close(4003, 'Kicked or banned from room');
+      } catch {
+        // Ignore close errors
+      }
+    }
+    activeYjsConnections.delete(key);
+  }
+
+  // Eject Chat WebSockets
+  ejectChatUser(roomNanoid, userId);
+
+  logger.info('Ejected user from room locally', { room: roomNanoid, userId });
+}
 
 // ─── Types ──────────────────────────────────────────────────────
 
@@ -57,7 +119,7 @@ interface UserInfo {
 // ─── Room State ─────────────────────────────────────────────────
 
 export interface RoomStateEntry {
-  info: RoomInfo;
+  info: RoomInfo & { room_type?: string };
   yDoc: Y.Doc;
   spectatorDelay: SpectatorDelay | null;
   lastActive: number;
@@ -93,18 +155,21 @@ function getUserColor(userId: string): string {
 /**
  * Validate that a room exists and is accessible.
  * Returns room info or null if invalid.
+ *
+ * Exported for the WebSocket admission tests; consumed by
+ * `handleYjsConnection` to gate connections before sync begins.
  */
-async function validateRoomAccess(
+export async function validateRoomAccess(
   roomNanoid: string,
   token?: string,
 ): Promise<{ room: RoomInfo; user: UserInfo } | { error: string; code: number }> {
   try {
-    // Check in-memory active room state first before cache or DB query
     const activeRoom = roomStates.get(roomNanoid);
     const roomPromise = activeRoom
       ? Promise.resolve({
           id: activeRoom.info.id,
           ownerId: activeRoom.info.owner_id,
+          roomType: activeRoom.info.room_type ?? 'public',
           spectatorDelay: activeRoom.info.spectator_delay,
           isLive: true,
           closedAt: null,
@@ -112,7 +177,7 @@ async function validateRoomAccess(
       : getOrLoadCachedRoomMeta(roomNanoid, async () => {
           const { data, error } = await supabase
             .from('rooms')
-            .select('id, owner_id, spectator_delay, is_live, closed_at')
+            .select('id, owner_id, room_type, spectator_delay, is_live, closed_at')
             .eq('nanoid', roomNanoid)
             .maybeSingle();
 
@@ -120,6 +185,7 @@ async function validateRoomAccess(
           return {
             id: data.id,
             ownerId: data.owner_id,
+            roomType: data.room_type ?? 'public',
             spectatorDelay: data.spectator_delay,
             isLive: data.is_live,
             closedAt: data.closed_at,
@@ -137,6 +203,11 @@ async function validateRoomAccess(
 
     if (!room.isLive || room.closedAt) {
       return { error: 'Room is closed', code: 4003 };
+    }
+
+    // Security Gate for Private & College rooms: Non-authenticated / Anonymous users are forbidden from socket access
+    if ((room.roomType === 'private' || room.roomType === 'college') && !authUser.userId) {
+      return { error: 'Authentication required for this room', code: 4003 };
     }
 
     let isOwner = false;
@@ -163,6 +234,12 @@ async function validateRoomAccess(
         if (access?.role === 'banned') {
           return { error: 'You are banned from this room', code: 4003 };
         }
+
+        // Security Gate for Private / College rooms: User MUST be an existing member in room_members
+        if ((room.roomType === 'private' || room.roomType === 'college') && !access?.role) {
+          return { error: 'You must join this room before connecting', code: 4003 };
+        }
+
         isOwner = access?.role === 'owner';
         isSpectator = access?.role !== 'collaborator' && access?.role !== 'owner';
       }
@@ -205,18 +282,8 @@ async function getOrCreateRoomDoc(roomNanoid: string, roomInfo: RoomInfo): Promi
   return init;
 }
 
-/**
- * Write a room's current doc state to Supabase.
- *
- * The doc itself lives in this process; Supabase holds only the last snapshot.
- * Anything edited since that snapshot exists nowhere else, which is why both the
- * periodic tick and every teardown path go through here.
- */
 async function persistSnapshot(roomId: string, yDoc: Y.Doc): Promise<void> {
   const update = Y.encodeStateAsUpdate(yDoc);
-  // `onConflict` names the unique constraint added in migration 013. Without it
-  // PostgREST has no conflict target and every write inserts another full copy
-  // of the document, which is what made this table grow a row a minute per room.
   const { error } = await supabase.from('room_snapshots').upsert(
     {
       room_id: roomId,
@@ -229,11 +296,8 @@ async function persistSnapshot(roomId: string, yDoc: Y.Doc): Promise<void> {
 }
 
 async function initRoomDoc(roomNanoid: string, roomInfo: RoomInfo): Promise<Y.Doc> {
-  // Obtain the doc through y-websocket so it is a WSSharedDoc registered under
-  // liveDocName() — the same object setupWSConnection will resolve for clients.
   const yDoc = getYDoc(liveDocName(roomNanoid), true);
 
-  // Spectators sync against a separate shared doc that the delay buffer feeds.
   const spectatorDelay = roomInfo.spectator_delay > 0
     ? new SpectatorDelay(
         roomInfo.spectator_delay * 1000,
@@ -241,10 +305,7 @@ async function initRoomDoc(roomNanoid: string, roomInfo: RoomInfo): Promise<Y.Do
       )
     : null;
 
-  // Restore from the latest Supabase snapshot before any client syncs.
   try {
-    // One row per room since migration 013. The ordering is kept so this still
-    // resolves to the newest snapshot against a database that predates it.
     const { data: snapshot, error } = await supabase
       .from('room_snapshots')
       .select('ydoc_state')
@@ -276,7 +337,6 @@ async function initRoomDoc(roomNanoid: string, roomInfo: RoomInfo): Promise<Y.Do
     recordingDirty: false,
   };
 
-  // Subscribe to updates to feed the spectator delay buffer AND recording
   yDoc.on('update', (update: Uint8Array, origin: YjsUpdateOrigin) => {
     state.isDirty = true;
     state.recordingDirty = true;
@@ -285,7 +345,6 @@ async function initRoomDoc(roomNanoid: string, roomInfo: RoomInfo): Promise<Y.Do
     if (spectatorDelay) {
       spectatorDelay.addUpdate(update);
     }
-    // Record update for session replay
     recordUpdate(roomInfo.id, update, origin).catch((err) => {
       logger.error('Failed to record update', { error: (err as Error).message });
     });
@@ -294,16 +353,13 @@ async function initRoomDoc(roomNanoid: string, roomInfo: RoomInfo): Promise<Y.Do
   roomStates.set(roomNanoid, state);
   setRoomState(roomNanoid, { info: roomInfo, yDoc });
 
-  // Initialize recording (starts Redis buffer)
   await initRecording(roomInfo.id, roomNanoid);
 
   logger.info('Created new Yjs room doc', { room: roomNanoid });
   return yDoc;
 }
 
-// ─── Master Staggered Snapshot & Recording Sweeper ─────────────
-// Instead of 400 intervals, run 1 master tick every 10 seconds.
-// It processes a small batch of rooms and yields via setImmediate.
+// ─── Master Sweeper ──────────────────────────────────────────────
 
 let masterWorkerInterval: NodeJS.Timeout | null = null;
 
@@ -314,20 +370,17 @@ export function startMasterWorker(): void {
     const rooms = Array.from(roomStates.entries());
 
     for (const [nanoid, state] of rooms) {
-      // 1. Snapshot if dirty and room has been active
       if (state.isDirty) {
         state.isDirty = false;
-        // Yield to event loop before synchronous encoding
         await new Promise((resolve) => setImmediate(resolve));
         try {
           await persistSnapshot(state.info.id, state.yDoc);
         } catch (err) {
-          state.isDirty = true; // Retry on next cycle
+          state.isDirty = true;
           logger.warn('Snapshot persist failed', { room: nanoid, error: (err as Error).message });
         }
       }
 
-      // 2. Recording flush if updates received
       if (state.recordingDirty) {
         state.recordingDirty = false;
         flushRecordingBuffer(state.info.id).catch((err) => {
@@ -336,7 +389,7 @@ export function startMasterWorker(): void {
         });
       }
     }
-  }, 10_000); // Check batch every 10 seconds (staggered & non-blocking)
+  }, 10_000);
 }
 
 export function stopMasterWorker(): void {
@@ -356,7 +409,6 @@ export function handleYjsConnection(
   token?: string,
   _anonymous?: boolean,
 ): void {
-  // Validate asynchronously, then set up Yjs connection
   validateRoomAccess(roomNanoid, token).then(async (result) => {
     if ('error' in result) {
       logger.warn('WS connection rejected', { room: roomNanoid, reason: result.error });
@@ -365,16 +417,32 @@ export function handleYjsConnection(
     }
 
     const { room, user } = result;
-    // Ensures both docs are registered and the snapshot is restored before sync.
     await getOrCreateRoomDoc(roomNanoid, room);
 
-    // Mark this room as active — used by the idle-cleanup sweeper
     const activeState = roomStates.get(roomNanoid);
     if (activeState) {
       activeState.lastActive = Date.now();
     }
 
-    // Attach user info for awareness
+    // Register active user WebSocket if authenticated
+    if (user.dbUserId) {
+      const connKey = `${roomNanoid}:${user.dbUserId}`;
+      let conns = activeYjsConnections.get(connKey);
+      if (!conns) {
+        conns = new Set();
+        activeYjsConnections.set(connKey, conns);
+      }
+      conns.add(ws);
+
+      ws.on('close', () => {
+        const currentConns = activeYjsConnections.get(connKey);
+        if (currentConns) {
+          currentConns.delete(ws);
+          if (currentConns.size === 0) activeYjsConnections.delete(connKey);
+        }
+      });
+    }
+
     const awarenessUserInfo: AwarenessUser = {
       name: user.username,
       color: user.color,
@@ -384,8 +452,6 @@ export function handleYjsConnection(
       user_id: user.dbUserId,
     };
 
-    // Determine which document this connection syncs against. Both are already
-    // registered in y-websocket's docs map by initRoomDoc().
     const useDelayed = user.isSpectator
       && room.spectator_delay > 0
       && roomStates.get(roomNanoid)?.spectatorDelay != null;
@@ -394,17 +460,32 @@ export function handleYjsConnection(
       ? delayedDocName(roomNanoid)
       : liveDocName(roomNanoid);
 
-    // Store user info on the request for setupWSConnection to use
     (req as unknown as Record<string, unknown>)._kodepadUser = awarenessUserInfo;
 
     const conn = ws as unknown as Parameters<typeof setupWSConnection>[0];
 
-    // docName is required: without it setupWSConnection derives the name from
-    // req.url ('ws/room/<nanoid>') and would bind clients to a second, empty doc.
     setupWSConnection(conn, req, { docName, gc: true });
 
-    // Note: setupWSConnection reads awareness from the connection and broadcasts it.
-    // Our awareness state gets set client-side. The server relays it to other clients.
+    // Rate-limit incoming binary messages (Yjs sync updates + awareness) to
+    // prevent CRDT flooding / DoS from a single connection. Intercept the
+    // message listeners that setupWSConnection just registered.
+    const origMessageListeners = conn.rawListeners('message');
+    if (origMessageListeners.length > 0) {
+      conn.removeAllListeners('message');
+      conn.on('message', (message: ArrayBuffer) => {
+        if (isYjsRateLimited(ws)) {
+          logger.warn('Yjs rate limit exceeded, closing connection', {
+            room: roomNanoid,
+            user: user.username,
+          });
+          ws.close(4029, 'Rate limit exceeded');
+          return;
+        }
+        for (const listener of origMessageListeners) {
+          listener(message);
+        }
+      });
+    }
 
     logger.debug('WS connection established', {
       room: roomNanoid,
@@ -426,11 +507,8 @@ export async function cleanupRoom(roomNanoid: string): Promise<void> {
   const state = roomStates.get(roomNanoid);
   if (!state) return;
 
-  // Finalize recording (flushes buffer and cleans up)
   await finalizeRecording(state.info.id);
 
-  // Persist final snapshot. Awaited: the doc is destroyed a few lines down, and
-  // an idle sweep that returns before the write lands drops the last edits.
   try {
     await persistSnapshot(state.info.id, state.yDoc);
   } catch (err) {
@@ -476,14 +554,11 @@ export async function flushAllRooms(): Promise<void> {
 
   logger.info(`Starting graceful shutdown flush for ${rooms.length} rooms...`);
 
-  // Stop master worker tick during shutdown
   stopMasterWorker();
 
-  // 1. Pass 1: Persist all YDoc code states first (CRITICAL priority)
   const snapshotTasks = rooms.map((state) => () => persistSnapshot(state.info.id, state.yDoc));
   await runWithConcurrency(snapshotTasks, 20);
 
-  // 2. Pass 2: Flush recording buffers to Spaces (Secondary priority)
   const recordingTasks = rooms.map((state) => () => flushRecordingBuffer(state.info.id));
   await runWithConcurrency(recordingTasks, 10);
 
@@ -491,10 +566,6 @@ export async function flushAllRooms(): Promise<void> {
 }
 
 // ─── Idle room cleanup ─────────────────────────────────────────
-// Guard against abandoned rooms holding interval timers + memory.
-// If no WebSocket connection references a room's doc for ROOM_IDLE_MS,
-// tear down its in-memory state (recording buffer is already flushed,
-// and a fresh doc is restored from the last Supabase snapshot on re-entry).
 
 const ROOM_IDLE_MS = 60 * 60 * 1000; // 1 hour without any connection
 
@@ -502,8 +573,6 @@ export function startIdleCleanup(): ReturnType<typeof setInterval> {
   const interval = setInterval(() => {
     const now = Date.now();
     for (const [nanoid, state] of roomStates.entries()) {
-      // connectedClients is tracked by y-websocket in docs' WSSharedDoc.conns (Map<WebSocket, Set<number>>).
-      // Count both the live and delayed docs — a room with only spectators is still in use.
       const hasClients = [liveDocName(nanoid), delayedDocName(nanoid)].some((name) => {
         const doc = yDocsMap.get(name);
         return doc !== undefined
@@ -521,5 +590,4 @@ export function startIdleCleanup(): ReturnType<typeof setInterval> {
   return interval;
 }
 
-// Export for testing / external cleanup
-export { roomStates, validateRoomAccess };
+export { roomStates };

@@ -16,6 +16,7 @@ export interface CachedUser {
 export interface CachedRoomMeta {
   id: string;
   ownerId: string;
+  roomType: string;
   spectatorDelay: number;
   isLive: boolean;
   closedAt: string | null;
@@ -67,7 +68,7 @@ function setBounded<T>(cache: Map<string, T>, key: string, value: T, maximumSize
 }
 
 function roomAccessKey(roomNanoid: string, userId: string): string {
-  return `${roomNanoid}\u0000${userId}`;
+  return `${roomNanoid} ${userId}`;
 }
 
 export async function getOrLoadCachedUser(
@@ -141,8 +142,14 @@ export async function getOrLoadCachedRoomAccess(
 /** Clear all room-scoped admission data after a room or membership mutation. */
 export function invalidateCachedRoom(roomNanoid: string): void {
   roomMetaCache.delete(roomNanoid);
-  const prefix = `${roomNanoid}\u0000`;
+  const prefix = `${roomNanoid} `;
   for (const key of roomAccessCache.keys()) {
     if (key.startsWith(prefix)) roomAccessCache.delete(key);
   }
+}
+
+/** Clear room access cache entry for a specific user in a room. */
+export function invalidateCachedRoomAccess(roomNanoid: string, userId: string): void {
+  const key = roomAccessKey(roomNanoid, userId);
+  roomAccessCache.delete(key);
 }

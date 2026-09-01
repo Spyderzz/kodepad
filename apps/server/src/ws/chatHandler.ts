@@ -69,6 +69,25 @@ const messageQueue: QueuedMessage[] = [];
 let isFlushingMessages = false;
 let flushTimer: NodeJS.Timeout | null = null;
 
+// Hard capacity cap: bound unbounded memory growth if the DB is slow or down.
+// When the queue is full we drop the oldest queued messages (FIFO eviction),
+// since newer chat is more relevant to deliver than stale backlog.
+const MAX_QUEUE_SIZE = 5000;
+
+/**
+ * Enforce the hard capacity cap by dropping the oldest queued messages.
+ * Logs a warning whenever eviction occurs so overload is observable.
+ */
+function enforceQueueCap(): void {
+  if (messageQueue.length <= MAX_QUEUE_SIZE) return;
+  const dropCount = messageQueue.length - MAX_QUEUE_SIZE;
+  messageQueue.splice(0, dropCount);
+  logger.warn('Chat message queue at capacity — dropping oldest messages', {
+    dropped: dropCount,
+    cap: MAX_QUEUE_SIZE,
+  });
+}
+
 export function queueMessageSave(
   id: string,
   roomId: string,
@@ -77,6 +96,7 @@ export function queueMessageSave(
   createdAt: string,
 ): void {
   messageQueue.push({ id, roomId, userId, content, createdAt });
+  enforceQueueCap();
   scheduleMessageFlush();
 }
 
@@ -114,22 +134,58 @@ export async function flushMessageQueue(): Promise<void> {
           logger.error('Failed to batch save chat messages — re-queuing', { error: error.message, count: batch.length });
           // BUG-031 fix: re-queue failed messages so they aren't permanently lost
           messageQueue.push(...batch);
+          enforceQueueCap();
         }
       } catch (err) {
         logger.error('Chat batch insert threw — re-queuing', { error: (err as Error).message });
         messageQueue.push(...batch);
+        enforceQueueCap();
       }
     }
   } finally {
     isFlushingMessages = false;
-    if (messageQueue.length > 0) {
-      scheduleMessageFlush();
-    }
   }
 }
 
-async function saveReaction(messageId: string, userId: string, emoji: string): Promise<boolean> {
-  // Toggle: if reaction exists, remove it; otherwise, add it
+// ─── Rate Limiting ──────────────────────────────────────────────
+
+const messageRateLimits = new Map<string, number[]>();
+const reactionRateLimits = new Map<string, number[]>();
+
+const MESSAGE_RATE_LIMIT = 30; // max 30 messages per minute
+const REACTION_RATE_LIMIT = 60; // max 60 reactions per minute
+
+function isRateLimited(map: Map<string, number[]>, key: string, limit: number): boolean {
+  const now = Date.now();
+  const timestamps = (map.get(key) ?? []).filter((t) => now - t < 60_000);
+  if (timestamps.length >= limit) return true;
+  timestamps.push(now);
+  map.set(key, timestamps);
+  return false;
+}
+
+// Periodic cleanup of rate limit maps
+setInterval(() => {
+  const now = Date.now();
+  for (const [key, timestamps] of messageRateLimits) {
+    const fresh = timestamps.filter((t) => now - t < 60_000);
+    if (fresh.length === 0) messageRateLimits.delete(key);
+    else messageRateLimits.set(key, fresh);
+  }
+  for (const [key, timestamps] of reactionRateLimits) {
+    const fresh = timestamps.filter((t) => now - t < 60_000);
+    if (fresh.length === 0) reactionRateLimits.delete(key);
+    else reactionRateLimits.set(key, fresh);
+  }
+}, 60_000);
+
+// ─── Reactions ──────────────────────────────────────────────────
+
+async function saveReaction(
+  messageId: string,
+  userId: string,
+  emoji: string,
+): Promise<boolean> {
   const { data: existing } = await supabase
     .from('message_reactions')
     .select('id')
@@ -139,113 +195,128 @@ async function saveReaction(messageId: string, userId: string, emoji: string): P
     .maybeSingle();
 
   if (existing) {
-    await supabase.from('message_reactions').delete().eq('id', existing.id);
+    await supabase
+      .from('message_reactions')
+      .delete()
+      .eq('id', existing.id);
     return false; // Removed
   }
 
-  await supabase.from('message_reactions').insert({
-    message_id: messageId,
-    user_id: userId,
-    emoji,
-  });
+  await supabase
+    .from('message_reactions')
+    .insert({
+      message_id: messageId,
+      user_id: userId,
+      emoji,
+    });
   return true; // Added
 }
 
-// ─── Incoming Message Handlers ──────────────────────────────────
+// ─── Message Handling ───────────────────────────────────────────
 
-export function handleChatEvent(
-  ws: WebSocket,
-  event: ChatEvent | string,
-  roomId: string,
-  userId: string | null,
-  username: string,
-  avatarUrl: string,
-): void {
-  try {
-    const msg = (typeof event === 'string' ? JSON.parse(event) : event) as ChatEvent;
-
-    switch (msg.type) {
-      case 'chat:message':
-        handleChatMessage(ws, msg, roomId, userId, username, avatarUrl);
-        break;
-      case 'chat:reaction':
-        handleChatReaction(ws, msg, userId);
-        break;
-      default:
-        logger.warn('Unknown chat message type', { type: (msg as { type?: string }).type });
-    }
-  } catch (err) {
-    logger.error('Failed to parse chat message', { error: (err as Error).message });
+export async function handleChatMessage(ws: WebSocket, event: ChatEvent): Promise<void> {
+  if (event.type === 'chat:message') {
+    await handleTextMessage(ws, event.payload);
+  } else if (event.type === 'chat:reaction') {
+    await handleReaction(ws, event.payload);
   }
 }
 
-export function handleChatMessage(
+export async function handleChatEvent(
   ws: WebSocket,
-  msg: ChatMessage,
-  roomId: string,
+  parsed: unknown,
+  roomNanoid: string,
   userId: string | null,
   username: string,
   avatarUrl: string,
-): void {
-  let content = msg.payload.content?.trim();
-  if (!content || content.length > MAX_MESSAGE_LENGTH) return;
+): Promise<void> {
+  if (!parsed || typeof parsed !== 'object') return;
+  const event = parsed as Record<string, unknown>;
 
-  // BUG-048 fix: strip HTML tags to prevent stored XSS
-  content = content.replace(/<[^>]*>/g, '');
-  if (!content) return;
+  if (event.type === 'chat:message') {
+    const rawPayload = (event.payload as Record<string, unknown>) ?? {};
+    await handleTextMessage(ws, {
+      roomId: roomNanoid,
+      content: typeof rawPayload.content === 'string' ? rawPayload.content : '',
+      userId: userId ?? undefined,
+      username,
+      avatarUrl,
+    });
+  } else if (event.type === 'chat:reaction') {
+    const rawPayload = (event.payload as Record<string, unknown>) ?? {};
+    await handleReaction(ws, {
+      messageId: typeof rawPayload.messageId === 'string' ? rawPayload.messageId : '',
+      emoji: typeof rawPayload.emoji === 'string' ? rawPayload.emoji : '',
+      userId: userId ?? 'anonymous',
+    });
+  }
+}
 
-  const clients = roomClients[roomId];
-  if (!clients) return;
+async function handleTextMessage(
+  ws: WebSocket,
+  payload: ChatMessage['payload'],
+): Promise<void> {
+  const { roomId, content, userId, username, avatarUrl } = payload;
 
-  // 1. Generate optimistic message ID & timestamp for instant delivery
-  const optimisticId = crypto.randomUUID();
+  if (!content || typeof content !== 'string') return;
+  const trimmed = content.trim();
+  if (trimmed.length === 0 || trimmed.length > MAX_MESSAGE_LENGTH) return;
+
+  const rateKey = userId ?? 'anonymous';
+  if (isRateLimited(messageRateLimits, rateKey, MESSAGE_RATE_LIMIT)) {
+    try {
+      ws.send(JSON.stringify({
+        type: 'chat:error',
+        payload: { message: 'Rate limit exceeded. Please slow down.' },
+      }));
+    } catch {
+      // Ignore
+    }
+    return;
+  }
+
+  const messageId = crypto.randomUUID();
   const createdAt = new Date().toISOString();
 
+  // Micro-batch persistence
+  queueMessageSave(messageId, roomId, userId ?? null, trimmed, createdAt);
+
+  // Broadcast to all room clients
   const broadcast = JSON.stringify({
     type: 'chat:message',
     payload: {
-      id: optimisticId,
+      id: messageId,
       roomId,
-      content,
-      userId,
-      username,
-      avatarUrl,
+      userId: userId ?? null,
+      username: username ?? 'Anonymous',
+      avatarUrl: avatarUrl ?? '',
+      content: trimmed,
       createdAt,
+      reactions: {},
     },
   });
 
-  // 2. Broadcast immediately to all connected sockets
-  for (const client of clients) {
-    if (client.ws.readyState === 1 /* OPEN */) {
-      try {
-        client.ws.send(broadcast);
-      } catch {
-        // Socket error handled by close listener
+  const clients = roomClients[roomId];
+  if (clients) {
+    for (const client of clients) {
+      if (client.ws.readyState === ws.OPEN) {
+        try {
+          client.ws.send(broadcast);
+        } catch {
+          // Ignore failed sends
+        }
       }
     }
   }
-
-  // 3. Queue non-blocking database insert — but only for authenticated users.
-  // BUG-015 fix: anonymous messages (userId=null) cause orphaned rows that the
-  // messages GET endpoint excludes via inner join, making them invisible.
-  if (userId) {
-    queueMessageSave(optimisticId, roomId, userId, content, createdAt);
-  }
 }
 
-// BUG-047 fix: per-user rate limiting for reactions (max 5 per second)
-const reactionRateLimits = new Map<string, number[]>();
-const REACTION_RATE_LIMIT = 5; // max reactions per second per user
-
-async function handleChatReaction(
+async function handleReaction(
   ws: WebSocket,
-  msg: ChatReaction,
-  userId: string | null,
-) {
-  if (!userId) return;
+  payload: ChatReaction['payload'],
+): Promise<void> {
+  const { messageId, emoji, userId } = payload;
 
-  const { messageId, emoji } = msg.payload;
-
+  if (!messageId || !emoji || !userId) return;
   if (!QUICK_REACTIONS.includes(emoji)) return;
 
   // Rate-limit reaction events per user
@@ -324,6 +395,27 @@ export function unregisterChatClient(ws: WebSocket): void {
   }
 }
 
+export function ejectChatUser(roomId: string, userId: string): void {
+  const clients = roomClients[roomId];
+  if (!clients) return;
+
+  for (const client of clients) {
+    if (client.userId === userId) {
+      try {
+        client.ws.close(4003, 'Kicked or banned from room');
+      } catch {
+        // Ignore
+      }
+      clients.delete(client);
+      wsToClient.delete(client.ws);
+    }
+  }
+
+  if (clients.size === 0) {
+    delete roomClients[roomId];
+  }
+}
+
 // ─── Message History ────────────────────────────────────────────
 
 export async function getMessageHistory(
@@ -357,12 +449,13 @@ export async function getMessageHistory(
     content: m.content,
     created_at: m.created_at,
     user_id: m.user_id,
-    username: (m.users as Record<string, unknown> ?? {}).display_name
-      ?? (m.users as Record<string, unknown> ?? {}).username
-      ?? 'User',
-    avatar_url: (m.users as Record<string, unknown> ?? {}).avatar_url ?? '',
-    reactions: m.message_reactions ?? [],
+    user: m.users,
+    reactions: ((m.message_reactions as Array<{ id: string; emoji: string; user_id: string }>) ?? []).reduce(
+      (acc, r) => {
+        acc[r.emoji] = (acc[r.emoji] ?? 0) + 1;
+        return acc;
+      },
+      {} as Record<string, number>,
+    ),
   }));
 }
-
-export { QUICK_REACTIONS };

@@ -76,12 +76,13 @@ function makeDb(results: Array<unknown>) {
 
   // All methods return `this` (the chain). The chain has a `.then()` so that
   // awaiting a non-terminal call (e.g. `await .eq()`) resolves the next result.
-  // Terminal calls (`.single()`, `.maybeSingle()`) consume a result explicitly.
+  // Terminal calls (`.single()`, `.maybeSingle()`, `.upsert()`) consume a result explicitly.
   // This matches real supabase-js where PostgrestFilterBuilder is thenable.
   const chain = {
     select: vi.fn().mockReturnThis(),
     insert: vi.fn().mockReturnThis(),
     update: vi.fn().mockReturnThis(),
+    upsert: vi.fn(() => next()),
     delete: vi.fn().mockReturnThis(),
     eq: vi.fn().mockReturnThis(),
     neq: vi.fn().mockReturnThis(),
@@ -148,8 +149,22 @@ describe('Room System — HTTP Integration', () => {
 
     it('GET /api/v1/rooms/:nanoid — returns room with members', async () => {
       makeDb([
-        { data: mockRoom, error: null },
-        { data: [{ id: 'm1', room_id: 'r1', user_id: 'u1', role: 'owner', joined_at: '2026-01-01T00:00:00.000Z', users: { id: 'u1', username: 'test', display_name: 'Test User', avatar_url: null } }], error: null },
+        {
+          data: {
+            ...mockRoom,
+            room_members: [
+              {
+                id: 'm1',
+                room_id: 'r1',
+                user_id: 'u1',
+                role: 'owner',
+                joined_at: '2026-01-01T00:00:00.000Z',
+                users: { id: 'u1', username: 'test', display_name: 'Test User', avatar_url: null },
+              },
+            ],
+          },
+          error: null,
+        },
       ]);
 
       const res = await request(app).get('/api/v1/rooms/abc123def456');
@@ -206,10 +221,24 @@ describe('Room System — HTTP Integration', () => {
       expect(res.body.data.anonymous).toBe(true);
     });
 
-    it('POST :nanoid/join — private room requires invite', async () => {
+    it('POST :nanoid/join — anonymous private room requires auth', async () => {
       makeDb([{ data: { ...mockRoom, room_type: 'private' }, error: null }]);
 
       const res = await request(app).post('/api/v1/rooms/abc123def456/join');
+      expect(res.status).toBe(401);
+      expect(res.body.error.code).toBe('UNAUTHORIZED');
+    });
+
+    it('POST :nanoid/join — authenticated private room requires invite', async () => {
+      makeDb([
+        { data: { ...mockRoom, room_type: 'private', room_members: [] }, error: null },
+        { data: { id: 'u_auth' }, error: null },
+      ]);
+
+      const res = await request(app)
+        .post('/api/v1/rooms/abc123def456/join')
+        .set('Authorization', 'Bearer test_token');
+
       expect(res.status).toBe(403);
       expect(res.body.error.code).toBe('INVITE_REQUIRED');
     });
@@ -258,7 +287,7 @@ describe('Room System — HTTP Integration', () => {
       expect(res.body.success).toBe(true);
     });
 
-    it('DELETE members/:userId — bans member', async () => {
+    it('DELETE members/:userId — kicks member', async () => {
       makeDb([
         { data: roomForCaller('owner'), error: null },
         { data: null, error: null },
@@ -270,9 +299,10 @@ describe('Room System — HTTP Integration', () => {
 
       expect(res.status).toBe(200);
       expect(res.body.success).toBe(true);
+      expect(res.body.data.message).toBe('Member kicked');
     });
 
-    it('DELETE members/:userId — cannot ban owner', async () => {
+    it('DELETE members/:userId — cannot kick owner', async () => {
       makeDb([
         { data: roomForCaller('owner'), error: null },
       ]);
@@ -283,6 +313,49 @@ describe('Room System — HTTP Integration', () => {
 
       expect(res.status).toBe(400);
       expect(res.body.error.code).toBe('VALIDATION');
+    });
+
+    it('POST members/:userId/ban — bans member and ejects', async () => {
+      makeDb([
+        { data: roomForCaller('owner'), error: null },
+        { data: null, error: null },
+      ]);
+
+      const res = await request(app)
+        .post('/api/v1/rooms/abc123def456/members/u2/ban')
+        .set('Authorization', 'Bearer test_token');
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.data.message).toBe('Member banned');
+    });
+
+    it('POST members/:userId/ban — cannot ban owner', async () => {
+      makeDb([
+        { data: roomForCaller('owner'), error: null },
+      ]);
+
+      const res = await request(app)
+        .post('/api/v1/rooms/abc123def456/members/u1/ban')
+        .set('Authorization', 'Bearer test_token');
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe('VALIDATION');
+    });
+
+    it('POST members/:userId/unban — unbans member', async () => {
+      makeDb([
+        { data: roomForCaller('owner'), error: null },
+        { data: null, error: null },
+      ]);
+
+      const res = await request(app)
+        .post('/api/v1/rooms/abc123def456/members/u2/unban')
+        .set('Authorization', 'Bearer test_token');
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.data.message).toBe('Member unbanned');
     });
   });
 

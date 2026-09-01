@@ -3,7 +3,9 @@ import crypto from 'node:crypto';
 import { requireAuth, optionalAuth } from '../middleware/auth.js';
 import { supabase } from '../services/supabase.js';
 import { logger } from '../lib/logger.js';
-import { invalidateCachedRoom } from '../lib/cache.js';
+import { invalidateCachedRoom, invalidateCachedRoomAccess } from '../lib/cache.js';
+import { publishUserEjection } from '../services/redis.js';
+import { ejectUserFromRoomLocal } from '../ws/yjsHandler.js';
 import type { RoomRow } from '../db/schema.js';
 
 const router = Router();
@@ -338,8 +340,23 @@ router.get('/:nanoid', optionalAuth, async (req, res, next) => {
   try {
     const nanoid = req.params.nanoid as string;
 
-    const room = await findRoomByNanoid(nanoid);
-    if (!room) {
+    // Single query for room and member roster with users profile join
+    const { data: roomWithMembers, error } = await supabase
+      .from('rooms')
+      .select(`
+        *,
+        room_members(
+          id, room_id, user_id, role, joined_at,
+          users!inner(id, username, display_name, avatar_url)
+        )
+      `)
+      .eq('nanoid', nanoid)
+      .maybeSingle();
+
+    if (error || !roomWithMembers) {
+      if (error) {
+        logger.error('Failed to fetch room by nanoid', { error: error.message, nanoid });
+      }
       res.status(404).json({
         success: false,
         error: { code: 'NOT_FOUND', message: 'Room not found' },
@@ -347,27 +364,18 @@ router.get('/:nanoid', optionalAuth, async (req, res, next) => {
       return;
     }
 
-    // Fetch members with user info
-    const { data: members, error: membersError } = await supabase
-      .from('room_members')
-      .select(`
-        id, room_id, user_id, role, joined_at,
-        users!inner(id, username, display_name, avatar_url)
-      `)
-      .eq('room_id', room.id);
+    const { room_members: members, ...room } = roomWithMembers as unknown as RoomRow & {
+      room_members?: Array<Record<string, unknown>> | null;
+    };
 
-    if (membersError) {
-      logger.error('Failed to fetch room members', { error: membersError.message, room_id: room.id });
-    }
-
-    const memberCount = members?.length ?? 0;
+    const memberList = members ?? [];
 
     res.json({
       success: true,
       data: {
         ...room,
-        member_count: memberCount,
-        members: members ?? [],
+        member_count: memberList.length,
+        members: memberList,
       },
     });
   } catch (err) {
@@ -707,6 +715,15 @@ router.post('/:nanoid/join', optionalAuth, async (req, res, next) => {
       }
     }
 
+    // For private rooms, require authentication to prevent invite burning and ban bypasses
+    if (room.room_type === 'private' && (!clerkId || !dbUserId)) {
+      res.status(401).json({
+        success: false,
+        error: { code: 'UNAUTHORIZED', message: 'You must be signed in to join a private room' },
+      });
+      return;
+    }
+
     // For private rooms, validate invite code
     if (room.room_type === 'private') {
       const inviteCode = req.query.code as string | undefined;
@@ -946,11 +963,13 @@ router.patch('/:nanoid/members/:userId', requireAuth, async (req, res, next) => 
       return;
     }
 
+    const targetUserId = req.params.userId as string;
+
     const { error } = await supabase
       .from('room_members')
       .update({ role })
       .eq('room_id', room.id)
-      .eq('user_id', req.params.userId as string)
+      .eq('user_id', targetUserId)
       .neq('role', 'owner'); // Prevent changing the owner's role
 
     if (error) {
@@ -962,6 +981,7 @@ router.patch('/:nanoid/members/:userId', requireAuth, async (req, res, next) => 
       return;
     }
 
+    invalidateCachedRoomAccess(nanoid, targetUserId);
     invalidateCachedRoom(nanoid);
     res.json({ success: true, data: { message: 'Role updated' } });
   } catch (err: unknown) {
@@ -978,9 +998,67 @@ router.patch('/:nanoid/members/:userId', requireAuth, async (req, res, next) => 
 });
 
 // ─── DELETE /api/v1/rooms/:nanoid/members/:userId ─────────────
-// Kick/ban a member (owner only).
+// Kick a member (owner only). Deletes their membership record so they can re-enter later.
 
 router.delete('/:nanoid/members/:userId', requireAuth, async (req, res, next) => {
+  try {
+    const clerkId = requireUserId(req as unknown as Record<string, unknown>);
+    const nanoid = req.params.nanoid as string;
+    const { room } = await verifyOwnership(nanoid, clerkId);
+
+    const targetUserId = req.params.userId as string;
+
+    // Don't allow kicking yourself (the owner)
+    if (targetUserId === room.owner_id) {
+      res.status(400).json({
+        success: false,
+        error: { code: 'VALIDATION', message: 'Cannot kick the room owner' },
+      });
+      return;
+    }
+
+    const { error } = await supabase
+      .from('room_members')
+      .delete()
+      .eq('room_id', room.id)
+      .eq('user_id', targetUserId)
+      .neq('role', 'owner');
+
+    if (error) {
+      logger.error('Failed to kick member', { error: error.message, room_id: room.id });
+      res.status(500).json({
+        success: false,
+        error: { code: 'KICK_FAILED', message: 'Failed to kick member' },
+      });
+      return;
+    }
+
+    // Invalidate local and shared caches
+    invalidateCachedRoomAccess(nanoid, targetUserId);
+    invalidateCachedRoom(nanoid);
+
+    // Eject active WebSockets locally and broadcast across cluster instances via Redis Pub/Sub
+    ejectUserFromRoomLocal(nanoid, targetUserId);
+    await publishUserEjection(nanoid, targetUserId);
+
+    res.json({ success: true, data: { message: 'Member kicked' } });
+  } catch (err: unknown) {
+    const e = err as { statusCode?: number; code?: string; message?: string };
+    if (e.statusCode) {
+      res.status(e.statusCode).json({
+        success: false,
+        error: { code: e.code ?? 'ERROR', message: e.message ?? 'An error occurred' },
+      });
+      return;
+    }
+    next(err);
+  }
+});
+
+// ─── POST /api/v1/rooms/:nanoid/members/:userId/ban ───────────
+// Ban a member (owner only). Sets role to 'banned' and immediately ejects active connections.
+
+router.post('/:nanoid/members/:userId/ban', requireAuth, async (req, res, next) => {
   try {
     const clerkId = requireUserId(req as unknown as Record<string, unknown>);
     const nanoid = req.params.nanoid as string;
@@ -999,9 +1077,14 @@ router.delete('/:nanoid/members/:userId', requireAuth, async (req, res, next) =>
 
     const { error } = await supabase
       .from('room_members')
-      .update({ role: 'banned' })
-      .eq('room_id', room.id)
-      .eq('user_id', targetUserId);
+      .upsert(
+        {
+          room_id: room.id,
+          user_id: targetUserId,
+          role: 'banned',
+        },
+        { onConflict: 'room_id,user_id' },
+      );
 
     if (error) {
       logger.error('Failed to ban member', { error: error.message, room_id: room.id });
@@ -1012,8 +1095,59 @@ router.delete('/:nanoid/members/:userId', requireAuth, async (req, res, next) =>
       return;
     }
 
+    // Invalidate local and shared caches
+    invalidateCachedRoomAccess(nanoid, targetUserId);
     invalidateCachedRoom(nanoid);
+
+    // Eject active WebSockets locally and broadcast across cluster instances via Redis Pub/Sub
+    ejectUserFromRoomLocal(nanoid, targetUserId);
+    await publishUserEjection(nanoid, targetUserId);
+
     res.json({ success: true, data: { message: 'Member banned' } });
+  } catch (err: unknown) {
+    const e = err as { statusCode?: number; code?: string; message?: string };
+    if (e.statusCode) {
+      res.status(e.statusCode).json({
+        success: false,
+        error: { code: e.code ?? 'ERROR', message: e.message ?? 'An error occurred' },
+      });
+      return;
+    }
+    next(err);
+  }
+});
+
+// ─── POST /api/v1/rooms/:nanoid/members/:userId/unban ─────────
+// Unban a member (owner only). Removes banned record so the user can re-join the room.
+
+router.post('/:nanoid/members/:userId/unban', requireAuth, async (req, res, next) => {
+  try {
+    const clerkId = requireUserId(req as unknown as Record<string, unknown>);
+    const nanoid = req.params.nanoid as string;
+    const { room } = await verifyOwnership(nanoid, clerkId);
+
+    const targetUserId = req.params.userId as string;
+
+    const { error } = await supabase
+      .from('room_members')
+      .delete()
+      .eq('room_id', room.id)
+      .eq('user_id', targetUserId)
+      .eq('role', 'banned');
+
+    if (error) {
+      logger.error('Failed to unban member', { error: error.message, room_id: room.id });
+      res.status(500).json({
+        success: false,
+        error: { code: 'UNBAN_FAILED', message: 'Failed to unban member' },
+      });
+      return;
+    }
+
+    invalidateCachedRoomAccess(nanoid, targetUserId);
+    invalidateCachedRoom(nanoid);
+
+    res.json({ success: true, data: { message: 'Member unbanned' } });
   } catch (err: unknown) {
     const e = err as { statusCode?: number; code?: string; message?: string };
     if (e.statusCode) {
@@ -1186,7 +1320,7 @@ router.post('/:nanoid/locks', requireAuth, async (req, res, next) => {
   try {
     const clerkId = requireUserId(req as unknown as Record<string, unknown>);
     const nanoid = req.params.nanoid as string;
-    const { room } = await verifyOwnership(nanoid, clerkId);
+    const { room, dbUserId } = await verifyOwnership(nanoid, clerkId);
 
     const { start_line, end_line, lock_type, user_id } = req.body ?? {};
 
@@ -1249,10 +1383,18 @@ router.post('/:nanoid/locks', requireAuth, async (req, res, next) => {
       return;
     }
 
-    // Default to the owner's user_id if not specified.
-    // If a user_id is supplied and differs from owner, verify it belongs to a room member.
-    let targetUserId = room.owner_id;
-    if (user_id && typeof user_id === 'string' && user_id !== room.owner_id) {
+    // Default to the authenticated user's user_id if not specified.
+    // If a user_id is supplied and differs from authenticated user, only room owner can assign locks to other members.
+    let targetUserId = dbUserId;
+    if (user_id && typeof user_id === 'string' && user_id !== dbUserId) {
+      if (room.owner_id !== dbUserId) {
+        res.status(403).json({
+          success: false,
+          error: { code: 'FORBIDDEN', message: 'Only room owner can create locks for other users' },
+        });
+        return;
+      }
+
       const { data: targetMember } = await supabase
         .from('room_members')
         .select('id')

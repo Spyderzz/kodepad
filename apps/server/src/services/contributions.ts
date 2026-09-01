@@ -69,11 +69,14 @@ function scheduleShadowPersist(roomNanoid: string, requestId: string, doc: Y.Doc
   const existing = pendingShadowWrites.get(key);
   if (existing) clearTimeout(existing.timer);
 
-  const timer = setTimeout(() => {
-    pendingShadowWrites.delete(key);
-    persistShadowDoc(roomNanoid, requestId, doc).catch((err) =>
-      logger.error('Failed to persist shadow doc update', { error: (err as Error).message }),
-    );
+  const timer = setTimeout(async () => {
+    try {
+      await persistShadowDoc(roomNanoid, requestId, doc);
+    } catch (err) {
+      logger.error('Failed to persist shadow doc update', { error: (err as Error).message });
+    } finally {
+      pendingShadowWrites.delete(key);
+    }
   }, SHADOW_PERSIST_DEBOUNCE_MS);
 
   pendingShadowWrites.set(key, { timer, doc, roomNanoid, requestId });
