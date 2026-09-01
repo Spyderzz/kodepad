@@ -66,6 +66,23 @@ export interface RoomStateEntry {
 }
 
 const roomStates = new Map<string, RoomStateEntry>();
+const wsUsers = new Map<WebSocket, { roomNanoid: string; userId: string | null }>();
+
+/**
+ * Disconnect any active Yjs WebSocket connections for a user in a room (e.g. after ban).
+ */
+export function disconnectUserFromRoom(roomNanoid: string, userId: string): void {
+  for (const [ws, info] of wsUsers.entries()) {
+    if (info.roomNanoid === roomNanoid && info.userId === userId) {
+      try {
+        ws.close(4003, 'Banned from room');
+      } catch {
+        // Ignore socket close errors
+      }
+      wsUsers.delete(ws);
+    }
+  }
+}
 
 const COLOR_PALETTE = [
   '#7c3aed', '#2563eb', '#059669', '#d97706',
@@ -256,7 +273,9 @@ async function initRoomDoc(roomNanoid: string, roomInfo: RoomInfo): Promise<Y.Do
     if (error) {
       logger.warn('Error fetching Yjs snapshot for restore', { error: error.message, room: roomNanoid });
     } else if (snapshot?.ydoc_state) {
-      const restored = new Uint8Array((snapshot.ydoc_state as unknown as number[]));
+      // PostgREST hands BYTEA back as an Array of bytes; wrapping in Uint8Array
+      // copies them into a usable update buffer.
+      const restored = new Uint8Array(snapshot.ydoc_state as unknown as ArrayLike<number>);
       Y.applyUpdate(yDoc, restored);
       logger.info('Restored Yjs doc from snapshot', { room: roomNanoid });
     }
@@ -397,6 +416,11 @@ export function handleYjsConnection(
     // Store user info on the request for setupWSConnection to use
     (req as unknown as Record<string, unknown>)._kodepadUser = awarenessUserInfo;
 
+    wsUsers.set(ws, { roomNanoid, userId: user.dbUserId });
+    ws.on('close', () => {
+      wsUsers.delete(ws);
+    });
+
     const conn = ws as unknown as Parameters<typeof setupWSConnection>[0];
 
     // docName is required: without it setupWSConnection derives the name from
@@ -438,6 +462,20 @@ export async function cleanupRoom(roomNanoid: string): Promise<void> {
       error: (err as Error).message,
       room: roomNanoid,
     });
+  }
+
+  // Close all connected WebSockets on both live and delayed docs before destroying
+  for (const docName of [liveDocName(roomNanoid), delayedDocName(roomNanoid)]) {
+    const doc = yDocsMap.get(docName);
+    if (doc && 'conns' in doc && doc.conns instanceof Map) {
+      for (const [conn] of doc.conns) {
+        try {
+          conn.close(4003, 'Room closed');
+        } catch {
+          // Socket error
+        }
+      }
+    }
   }
 
   state.spectatorDelay?.destroy();

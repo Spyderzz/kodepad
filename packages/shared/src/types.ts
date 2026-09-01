@@ -689,6 +689,15 @@ export interface ServerConfig {
     url: string;
   };
 
+  sentry: {
+    dsn: string;
+    traces_sample_rate: number;
+  };
+
+  newrelic: {
+    license_key: string;
+  };
+
   judge0: {
     url: string;
     auth_token: string;
