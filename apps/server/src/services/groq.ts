@@ -213,12 +213,14 @@ export async function streamCompletion(
   }
 
   // Cancel any existing request for this user
+  let controller: AbortController | undefined;
   if (userId) {
     const existing = activeRequests.get(userId);
     if (existing) {
       existing.abort();
     }
-    activeRequests.set(userId, new AbortController());
+    controller = new AbortController();
+    activeRequests.set(userId, controller);
   }
 
   try {
@@ -244,6 +246,10 @@ export async function streamCompletion(
     let reportedTokens = 0;
 
     for await (const chunk of stream) {
+      if (res.writableEnded || res.destroyed) {
+        break;
+      }
+
       // Groq attaches usage to the final chunk when it reports it at all.
       const total = chunk.x_groq?.usage?.total_tokens;
       if (typeof total === 'number' && total > 0) reportedTokens = total;
@@ -278,7 +284,7 @@ export async function streamCompletion(
     res.end();
     return { completion: '', cached: false, tokens: 0 };
   } finally {
-    if (userId) {
+    if (userId && controller && activeRequests.get(userId) === controller) {
       activeRequests.delete(userId);
     }
   }

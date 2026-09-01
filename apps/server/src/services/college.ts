@@ -53,6 +53,20 @@ function isAcademicDomain(domain: string): boolean {
     domain.endsWith('.edu.cn');
 }
 
+// Atomic rate limiter script for OTP requests: increments the counter and sets TTL on first hit.
+// Returns 1 if within limit, 0 if exceeded.
+const OTP_RATE_LIMIT_LUA = `
+local current = redis.call('INCR', KEYS[1])
+if current == 1 then
+  redis.call('EXPIRE', KEYS[1], ARGV[1])
+end
+if current > tonumber(ARGV[2]) then
+  return 0
+else
+  return 1
+end
+`;
+
 // Rate-limit key for OTP requests (3 per email per hour)
 function otpRateLimitKey(email: string): string {
   return `otp:rate:${email}`;
@@ -64,20 +78,19 @@ function otpUserRateLimitKey(userId: string): string {
 }
 
 /**
- * Check + increment the per-user OTP request limit.
+ * Check + increment the per-user OTP request limit atomically.
  * Returns false if the user has exceeded the hourly cap.
  */
 export async function checkUserOtpLimit(userId: string): Promise<boolean> {
   try {
-    const count = await redis.get(otpUserRateLimitKey(userId));
-    if (count && parseInt(count) >= MAX_OTP_PER_USER_PER_HOUR) {
-      return false;
-    }
-    const newCount = await redis.incr(otpUserRateLimitKey(userId));
-    if (newCount === 1) {
-      await redis.expire(otpUserRateLimitKey(userId), 3600);
-    }
-    return true;
+    const res = await redis.eval(
+      OTP_RATE_LIMIT_LUA,
+      1,
+      otpUserRateLimitKey(userId),
+      3600,
+      MAX_OTP_PER_USER_PER_HOUR,
+    );
+    return res === 1;
   } catch (err) {
     logger.warn('OTP user rate limit check failed (failing open)', { error: (err as Error).message });
     return true;
@@ -107,14 +120,16 @@ export async function requestVerification(email: string): Promise<{
     return { success: false, message: 'Please use a .edu or academic email address' };
   }
 
-  // Rate limit: 3 OTP requests per email per hour
+  // Rate limit: 3 OTP requests per email per hour (atomic Lua token check)
   const rateKey = otpRateLimitKey(email);
-  const requestCount = await redis.get(rateKey);
-  if (requestCount && parseInt(requestCount) >= 3) {
-    return { success: false, message: 'Too many verification attempts. Please try again later.' };
+  try {
+    const allowed = await redis.eval(OTP_RATE_LIMIT_LUA, 1, rateKey, 3600, 3);
+    if (allowed !== 1) {
+      return { success: false, message: 'Too many verification attempts. Please try again later.' };
+    }
+  } catch (err) {
+    logger.warn('OTP email rate limit check failed (failing open)', { error: (err as Error).message });
   }
-  await redis.incr(rateKey);
-  await redis.expire(rateKey, 3600);
 
   // Find or create the college by domain
   const { data: existingCollege } = await supabase

@@ -170,11 +170,38 @@ function MonacoEditor({
     roomNanoid,
   });
 
+  // ─── Yjs Binding Reactive Effect ────────────────────────
+  useEffect(() => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    const model = editor.getModel();
+    if (!model) return;
+
+    if (bindingRef.current) {
+      bindingRef.current.destroy();
+      bindingRef.current = null;
+    }
+
+    if (yDoc) {
+      const ytext = yDoc.getText('code');
+      const awareness = provider ? provider.awareness : undefined;
+      const binding = new MonacoBinding(ytext, model, new Set(), awareness);
+      bindingRef.current = binding;
+    }
+
+    return () => {
+      if (bindingRef.current) {
+        bindingRef.current.destroy();
+        bindingRef.current = null;
+      }
+    };
+  }, [yDoc, provider]);
+
   // ─── Editor Mount ────────────────────────────────────────
 
   const handleEditorMount: OnMount = useCallback((editor, monaco) => {
-    editorRef.current = editor;
-    monacoRef.current = monaco;
+    editorRef.current = editor as unknown as monacoEditor.editor.IStandaloneCodeEditor;
+    monacoRef.current = monaco as unknown as typeof monacoEditor;
 
     monaco.editor.defineTheme('kodepad-dark', KODEPAD_THEME);
     monaco.editor.setTheme('kodepad-dark');
@@ -189,7 +216,6 @@ function MonacoEditor({
       const binding = new MonacoBinding(ytext, model!, new Set([editor]), awareness);
       bindingRef.current = binding;
     }
-
     // ─── Ghost Text Keyboard ──────────────────────────────
 
     const ghostKeyDisposable = editor.onKeyDown((e) => {

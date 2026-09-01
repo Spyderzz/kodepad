@@ -154,9 +154,11 @@ server.on('upgrade', (req, socket, head) => {
       socket.destroy();
       return;
     }
-    wsConnectionsPerIp.set(ip, current + 1);
-
     wss.handleUpgrade(req, socket, head, (ws) => {
+      // Increment only after a successful handshake so a failed/aborted upgrade
+      // never leaks a slot. Re-read the map here rather than trusting the count
+      // captured above, which may be stale if another upgrade landed in between.
+      wsConnectionsPerIp.set(ip, (wsConnectionsPerIp.get(ip) ?? 0) + 1);
       ws.on('close', () => {
         const count = (wsConnectionsPerIp.get(ip) ?? 1) - 1;
         if (count <= 0) {

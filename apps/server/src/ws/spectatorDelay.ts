@@ -14,10 +14,17 @@
  *   caught up to yet, so an idle room costs nothing
  */
 import * as Y from 'yjs';
+import * as awarenessProtocol from 'y-protocols/awareness';
 import { logger } from '../lib/logger.js';
 
 interface BufferedUpdate {
   update: Uint8Array;
+  timestamp: number;
+}
+
+interface BufferedAwareness {
+  update: Uint8Array;
+  origin: unknown;
   timestamp: number;
 }
 
@@ -40,6 +47,11 @@ const PRUNE_AFTER_MS = 15_000;
 export class SpectatorDelay {
   private delayMs: number;
   private buffer: BufferedUpdate[] = [];
+  private awarenessBuffer: BufferedAwareness[] = [];
+  private awarenessLastAppliedIndex: number = 0;
+  private liveAwareness: awarenessProtocol.Awareness | null = null;
+  private delayedAwareness: awarenessProtocol.Awareness | null = null;
+  private awarenessChangeHandler: ((changes: { added: number[]; updated: number[]; removed: number[] }, origin: unknown) => void) | null = null;
   private delayedDoc: Y.Doc;
   private ownsDelayedDoc: boolean;
   private tickInterval: ReturnType<typeof setInterval> | null = null;
@@ -71,6 +83,33 @@ export class SpectatorDelay {
       timestamp: Date.now(),
     });
     this.startTicking();
+  }
+
+  /**
+   * Subscribe to a live doc's awareness so that updates are mirrored to a
+   * delayed doc's awareness with the same delay. Without this, the delayed
+   * doc's awareness holds only spectators connected to it and never carries
+   * collaborator cursors/selections through the delay window.
+   */
+  attachAwarenessRelay(
+    live: awarenessProtocol.Awareness,
+    delayed: awarenessProtocol.Awareness,
+  ): void {
+    this.liveAwareness = live;
+    this.delayedAwareness = delayed;
+
+    this.awarenessChangeHandler = (
+      { added, updated, removed }: { added: number[]; updated: number[]; removed: number[] },
+      origin: unknown,
+    ) => {
+      const changedClients = added.concat(updated, removed);
+      if (changedClients.length === 0) return;
+      const update = awarenessProtocol.encodeAwarenessUpdate(live, changedClients);
+      this.awarenessBuffer.push({ update, origin, timestamp: Date.now() });
+      this.startTicking();
+    };
+
+    live.on('update', this.awarenessChangeHandler);
   }
 
   /** Begin advancing the delayed doc, unless that is already happening. */
@@ -128,16 +167,46 @@ export class SpectatorDelay {
       }
     }
 
-    if (this.lastAppliedIndex >= this.buffer.length) {
+    // Apply any awareness updates that are also past the delay window so
+    // spectators see collaborators' cursors/selections at the same point in
+    // the delay as the code they point at.
+    if (this.delayedAwareness) {
+      while (this.awarenessLastAppliedIndex < this.awarenessBuffer.length) {
+        const aEntry = this.awarenessBuffer[this.awarenessLastAppliedIndex];
+        if (aEntry.timestamp <= cutoff) {
+          try {
+            awarenessProtocol.applyAwarenessUpdate(
+              this.delayedAwareness,
+              aEntry.update,
+              aEntry.origin,
+            );
+          } catch (err) {
+            logger.error('Failed to apply delayed awareness update', { error: (err as Error).message });
+          }
+          this.awarenessLastAppliedIndex++;
+        } else {
+          break;
+        }
+      }
+    }
+
+    if (this.lastAppliedIndex >= this.buffer.length
+      && this.awarenessLastAppliedIndex >= this.awarenessBuffer.length) {
       // The delayed doc has caught up, so everything left is history. Drop it and
       // stand down; `addUpdate` starts the timer again when there is work for it.
       this.buffer = [];
       this.lastAppliedIndex = 0;
+      this.awarenessBuffer = [];
+      this.awarenessLastAppliedIndex = 0;
       this.stopTicking();
       return;
     }
 
-    this.pruneApplied(now);
+    try {
+      this.pruneApplied(now);
+    } catch (err) {
+      logger.error('Failed to prune applied spectator buffer', { error: (err as Error).message });
+    }
   }
 
   /**
@@ -179,6 +248,14 @@ export class SpectatorDelay {
     // Set before stopping so a queued `addUpdate` cannot restart the timer.
     this.destroyed = true;
     this.stopTicking();
+    if (this.liveAwareness && this.awarenessChangeHandler) {
+      this.liveAwareness.off('update', this.awarenessChangeHandler);
+    }
+    this.liveAwareness = null;
+    this.delayedAwareness = null;
+    this.awarenessChangeHandler = null;
+    this.awarenessBuffer = [];
+    this.awarenessLastAppliedIndex = 0;
     // Only tear down the delayed doc if we created it. A caller-supplied doc is
     // registered in y-websocket's docs map and outlives this instance.
     if (this.ownsDelayedDoc) {

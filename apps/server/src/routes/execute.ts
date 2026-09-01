@@ -66,23 +66,34 @@ async function logExecution(args: {
 
 /**
  * Credit a run towards the college leaderboard, when the room belongs to one.
+ * Verifies that the executing user is also an enrolled member of the same college.
  */
 async function recordCollegeRun(
-  room: { room_type?: string | null; owner_id?: string | null },
+  room: { id: string; room_type?: string | null; owner_id?: string | null },
   userId: string,
 ): Promise<void> {
   if (room.room_type !== 'college' || !room.owner_id) return;
 
-  const { data: collegeMember } = await supabase
+  const { data: ownerCollegeMember } = await supabase
     .from('college_members')
     .select('college_id')
     .eq('user_id', room.owner_id)
     .maybeSingle();
 
-  if (!collegeMember?.college_id) return;
+  if (!ownerCollegeMember?.college_id) return;
+
+  // Verify the executing user is also enrolled in the same college
+  const { data: userCollegeMember } = await supabase
+    .from('college_members')
+    .select('college_id')
+    .eq('user_id', userId)
+    .eq('college_id', ownerCollegeMember.college_id)
+    .maybeSingle();
+
+  if (!userCollegeMember) return;
 
   const { recordActivity } = await import('../services/collegeCommunity.js');
-  await recordActivity(collegeMember.college_id, userId, 'execution_run', 1);
+  await recordActivity(ownerCollegeMember.college_id, userId, 'execution_run', 1);
 }
 
 /**
@@ -140,10 +151,19 @@ router.post(
         if (room_nanoid) {
           const { data } = await supabase
             .from('rooms')
-            .select('id, room_type, owner_id')
+            .select('id, room_type, owner_id, is_live, closed_at, room_members(role, user_id)')
             .eq('nanoid', room_nanoid)
+            .eq('room_members.user_id', userId)
             .maybeSingle();
-          room = data ?? null;
+
+          if (data && data.is_live && !data.closed_at) {
+            const memberRole = data.room_members?.[0]?.role;
+            if (memberRole !== 'banned') {
+              if (data.room_type === 'public' || memberRole) {
+                room = { id: data.id, room_type: data.room_type, owner_id: data.owner_id };
+              }
+            }
+          }
         }
 
         await logExecution({

@@ -9,7 +9,7 @@
  * GET    /:nanoid/contributions/:id/diff     — Get diff for review
  */
 import { Router } from 'express';
-import { requireAuth, optionalAuth } from '../middleware/auth.js';
+import { requireAuth } from '../middleware/auth.js';
 import { supabase } from '../services/supabase.js';
 import { logger } from '../lib/logger.js';
 import * as contribService from '../services/contributions.js';
@@ -141,14 +141,12 @@ router.post('/:nanoid/contributions', requireAuth, async (req, res, next) => {
 // ─── GET /api/v1/rooms/:nanoid/contributions ──────────────
 // List contribution requests for a room (owner)
 
-router.get('/:nanoid/contributions', optionalAuth, async (req, res, next) => {
+router.get('/:nanoid/contributions', requireAuth, async (req, res, next) => {
   try {
+    const clerkId = requireUserId(req as unknown as Record<string, unknown>);
     const nanoid = req.params.nanoid as string;
-    const room = await findRoomByNanoid(nanoid);
-    if (!room) {
-      res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Room not found' } });
-      return;
-    }
+
+    const { room } = await verifyOwnership(nanoid, clerkId);
 
     const { data, error } = await supabase
       .from('contribution_requests')
@@ -178,7 +176,12 @@ router.get('/:nanoid/contributions', optionalAuth, async (req, res, next) => {
     }));
 
     res.json({ success: true, data: requests });
-  } catch (err) {
+  } catch (err: unknown) {
+    const e = err as { statusCode?: number; code?: string; message?: string };
+    if (e.statusCode) {
+      res.status(e.statusCode).json({ success: false, error: { code: e.code, message: e.message } });
+      return;
+    }
     next(err);
   }
 });

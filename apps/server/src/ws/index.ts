@@ -5,11 +5,10 @@
 import type { IncomingMessage } from 'node:http';
 import type { WebSocket } from 'ws';
 import { logger } from '../lib/logger.js';
-import { handleYjsConnection } from './yjsHandler.js';
+import { handleYjsConnection, validateRoomAccess } from './yjsHandler.js';
 import { handleShadowConnection } from './shadowHandler.js';
 import { handleChallengeConnection } from './challengeHandler.js';
 import { handleChatEvent, registerChatClient, unregisterChatClient } from './chatHandler.js';
-import { resolveAuth } from './auth.js';
 
 /**
  * Handle an incoming WebSocket upgrade.
@@ -66,8 +65,16 @@ export async function handleWsConnection(ws: WebSocket, req: IncomingMessage): P
 
     logger.debug('Chat WS connection', { room: roomNanoid, hasToken: !!token });
 
-    // Resolve user auth
-    const { userId, username, avatarUrl } = await resolveAuth(token);
+    // Validate room access, privacy rules, and ban/kick status
+    const access = await validateRoomAccess(roomNanoid, token);
+    if ('error' in access) {
+      logger.warn('Chat WS connection rejected', { room: roomNanoid, error: access.error });
+      ws.close(access.code, access.error);
+      return;
+    }
+
+    const dbRoomId = access.room.id;
+    const { dbUserId: userId, username, avatarUrl } = access.user;
 
     // Register the chat client
     registerChatClient(ws, roomNanoid, userId, username, avatarUrl);
@@ -76,7 +83,9 @@ export async function handleWsConnection(ws: WebSocket, req: IncomingMessage): P
     ws.on('message', (data) => {
       try {
         const parsed = JSON.parse(data.toString());
-        handleChatEvent(ws, parsed, roomNanoid, userId, username, avatarUrl);
+        void handleChatEvent(ws, parsed, roomNanoid, dbRoomId, userId, username, avatarUrl).catch((err) => {
+          logger.error('Error handling chat event', { error: (err as Error).message, room: roomNanoid });
+        });
       } catch {
         // Ignore malformed messages
       }

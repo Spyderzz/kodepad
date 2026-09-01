@@ -1,9 +1,10 @@
 /**
  * DiffReview — Monaco diff editor for contribution review.
  * Shows side-by-side diff of main doc vs shadow doc.
+ * Supports both single-file and multi-file VFS workspaces.
  * Owner can approve & merge or go back.
  */
-import { useState } from 'react';
+import { useState, useMemo } from 'react';
 import { DiffEditor } from '@monaco-editor/react';
 import type { DiffOnMount } from '@monaco-editor/react';
 import * as Y from 'yjs';
@@ -24,21 +25,57 @@ function decodeBase64(base64: string): Uint8Array {
   return bytes;
 }
 
-function decodeYjsText(base64: string): string {
+interface DecodedDocState {
+  code: string;
+  vfsFiles: Record<string, string>;
+}
+
+function decodeYjsDoc(base64: string): DecodedDocState {
   try {
     const update = decodeBase64(base64);
     const doc = new Y.Doc();
     Y.applyUpdate(doc, update);
-    const text = doc.getText('code').toString();
+    const code = doc.getText('code').toString();
+    const vfs = doc.getMap('vfs');
+    const vfsFiles: Record<string, string> = {};
+    for (const key of vfs.keys()) {
+      const val = vfs.get(key);
+      if (val instanceof Y.Text) {
+        vfsFiles[key] = val.toString();
+      } else if (typeof val === 'string') {
+        vfsFiles[key] = val;
+      }
+    }
     doc.destroy();
-    return text;
+    return { code, vfsFiles };
   } catch {
-    return '// Error decoding document state';
+    return { code: '// Error decoding document state', vfsFiles: {} };
   }
 }
 
 export function DiffReview({ diff, requestId, onMerge, onClose, onApprove }: DiffReviewProps) {
   const [merging, setMerging] = useState(false);
+
+  const mainState = useMemo(() => decodeYjsDoc(diff.main_state_base64), [diff.main_state_base64]);
+  const shadowState = useMemo(() => decodeYjsDoc(diff.shadow_state_base64), [diff.shadow_state_base64]);
+
+  const allVfsKeys = useMemo(() => {
+    const keys = new Set([...Object.keys(mainState.vfsFiles), ...Object.keys(shadowState.vfsFiles)]);
+    return Array.from(keys);
+  }, [mainState, shadowState]);
+
+  const isMultiFile = allVfsKeys.length > 0;
+  const [selectedFile, setSelectedFile] = useState<string>(() => allVfsKeys[0] ?? '');
+
+  const activeFile = (selectedFile && allVfsKeys.includes(selectedFile)) ? selectedFile : (allVfsKeys[0] ?? '');
+
+  const mainText = isMultiFile
+    ? (mainState.vfsFiles[activeFile] ?? '')
+    : mainState.code;
+
+  const shadowText = isMultiFile
+    ? (shadowState.vfsFiles[activeFile] ?? '')
+    : shadowState.code;
 
   const handleEditorMount: DiffOnMount = (_editor, monaco) => {
     monaco.editor.defineTheme('kodepad-diff', {
@@ -61,15 +98,11 @@ export function DiffReview({ diff, requestId, onMerge, onClose, onApprove }: Dif
     setMerging(true);
     try {
       await onApprove(requestId);
-      await new Promise((r) => setTimeout(r, 300));
       await onMerge();
     } finally {
       setMerging(false);
     }
   }
-
-  const mainText = decodeYjsText(diff.main_state_base64);
-  const shadowText = decodeYjsText(diff.shadow_state_base64);
 
   return (
     <div className="flex h-full flex-col">
@@ -87,6 +120,19 @@ export function DiffReview({ diff, requestId, onMerge, onClose, onApprove }: Dif
             Back
           </button>
           <span className="text-xs font-semibold text-surface-400">Diff Review</span>
+          {isMultiFile && (
+            <select
+              value={activeFile}
+              onChange={(e) => setSelectedFile(e.target.value)}
+              className="ml-2 rounded bg-surface-800 px-2 py-0.5 text-xs text-white border border-surface-700 outline-none"
+            >
+              {allVfsKeys.map((file) => (
+                <option key={file} value={file}>
+                  {file}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
 
         <button

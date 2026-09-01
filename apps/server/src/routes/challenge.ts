@@ -88,17 +88,39 @@ router.post(
 
 /**
  * GET /api/v1/rooms/:nanoid/challenge/questions
- * List questions (room member).
+ * List questions (room member or owner).
  */
 router.get(
   '/rooms/:nanoid/challenge/questions',
   requireAuth,
   async (req: Request, res: Response, next: NextFunction) => {
     try {
+      const clerkId = getClerkId(req);
+      const dbUserId = await resolveDbUserId(clerkId ?? '');
+      if (!dbUserId) {
+        res.status(404).json({ success: false, error: { code: 'USER_NOT_FOUND', message: 'User not found' } });
+        return;
+      }
+
       const room = await findRoomByNanoid(req.params.nanoid as string);
       if (!room) {
         res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Room not found' } });
         return;
+      }
+
+      // Check if user is owner or room member
+      if (room.owner_id !== dbUserId) {
+        const { data: member } = await supabase
+          .from('room_members')
+          .select('id')
+          .eq('room_id', room.id)
+          .eq('user_id', dbUserId)
+          .maybeSingle();
+
+        if (!member) {
+          res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Not authorized to access challenge questions for this room' } });
+          return;
+        }
       }
 
       const questions = await challengeService.getQuestions(room.id);
@@ -344,7 +366,16 @@ router.post(
         return;
       }
 
-      const result = await challengeService.submitAnswer(session.id, dbUserId, req.body);
+      const { question_id, code } = (req.body ?? {}) as { question_id?: unknown; code?: unknown };
+      if (!question_id || typeof question_id !== 'string' || typeof code !== 'string') {
+        res.status(400).json({
+          success: false,
+          error: { code: 'BAD_REQUEST', message: 'question_id (string) and code (string) are required' },
+        });
+        return;
+      }
+
+      const result = await challengeService.submitAnswer(session.id, dbUserId, { question_id, code });
       if (!result.success) {
         res.status(400).json({ success: false, error: { code: 'SUBMIT_FAILED', message: result.message } });
         return;

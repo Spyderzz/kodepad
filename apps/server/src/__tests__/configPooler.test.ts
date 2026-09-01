@@ -111,7 +111,11 @@ describe('DATABASE_POOL_URL', () => {
   });
 
   it('says nothing about a pool nobody configured', async () => {
-    const { validateConfig } = await loadConfig({ NODE_ENV: 'production' });
+    const { validateConfig } = await loadConfig({
+      NODE_ENV: 'production',
+      DATABASE_POOL_URL: '',
+      DATABASE_POOL_MAX: '10',
+    });
 
     const warnings = validateConfig().join('\n');
     expect(warnings).not.toContain('DATABASE_POOL_MAX');

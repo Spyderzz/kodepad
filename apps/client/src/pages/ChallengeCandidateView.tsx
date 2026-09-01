@@ -115,21 +115,26 @@ export default function ChallengeCandidateView() {
   useEffect(() => {
     if (!room?.challenge_timer_end) return;
 
+    const timerEnd = room.challenge_timer_end;
+    const startedAt = room.challenge_started_at;
+
     const computeRemaining = () => {
-      const end = new Date(room.challenge_timer_end!).getTime();
+      const end = new Date(timerEnd).getTime();
       const now = Date.now();
       const rem = Math.max(0, Math.floor((end - now) / 1000));
       setRemaining(rem);
-      if (now < end && now > (room.challenge_started_at ? new Date(room.challenge_started_at).getTime() : 0)) {
-        setTotalTime((end - new Date(room.challenge_started_at!).getTime()) / 1000);
+      if (startedAt && now < end && now > new Date(startedAt).getTime()) {
+        setTotalTime((end - new Date(startedAt).getTime()) / 1000);
       }
-      if (rem === 0) setRoom(room ? { ...room, challenge_status: 'completed' } : room);
+      if (rem === 0) {
+        setRoom((prev) => (prev ? { ...prev, challenge_status: 'completed' } : prev));
+      }
     };
 
     computeRemaining();
     const interval = setInterval(computeRemaining, 1000);
     return () => clearInterval(interval);
-  }, [room]);
+  }, [room?.challenge_timer_end, room?.challenge_started_at]);
 
   // ── Switch question ───────────────────────────────────────────
   const handleQuestionChange = (index: number) => {

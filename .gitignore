@@ -54,4 +54,5 @@ temp/
 .eslintcache
 .prettiercache
 
+graphify-out/
 **/graphify-out/
