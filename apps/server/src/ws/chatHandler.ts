@@ -186,30 +186,44 @@ async function saveReaction(
   userId: string,
   emoji: string,
 ): Promise<boolean> {
-  const { data: existing } = await supabase
-    .from('message_reactions')
-    .select('id')
-    .eq('message_id', messageId)
-    .eq('user_id', userId)
-    .eq('emoji', emoji)
-    .maybeSingle();
-
-  if (existing) {
-    await supabase
+  try {
+    const { data: existing } = await supabase
       .from('message_reactions')
-      .delete()
-      .eq('id', existing.id);
-    return false; // Removed
-  }
+      .select('id')
+      .eq('message_id', messageId)
+      .eq('user_id', userId)
+      .eq('emoji', emoji)
+      .maybeSingle();
 
-  await supabase
-    .from('message_reactions')
-    .insert({
-      message_id: messageId,
-      user_id: userId,
-      emoji,
-    });
-  return true; // Added
+    if (existing) {
+      await supabase
+        .from('message_reactions')
+        .delete()
+        .eq('id', existing.id);
+      return false; // Removed
+    }
+
+    const { error } = await supabase
+      .from('message_reactions')
+      .insert({
+        message_id: messageId,
+        user_id: userId,
+        emoji,
+      });
+
+    if (error) {
+      // Handle race condition: another concurrent request already inserted (23505 unique_violation)
+      if (error.code === '23505') {
+        return true;
+      }
+      logger.error('Failed to insert reaction', { error: error.message, messageId, userId, emoji });
+      return false;
+    }
+    return true; // Added
+  } catch (err) {
+    logger.error('Error in saveReaction', { error: (err as Error).message, messageId, userId, emoji });
+    return false;
+  }
 }
 
 // ─── Message Handling ───────────────────────────────────────────

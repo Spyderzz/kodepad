@@ -188,6 +188,11 @@ async function streamToResponse(
     let reportedTokens = 0;
 
     for await (const chunk of result) {
+      if (abortSignal?.aborted) {
+        res.end();
+        return NO_USAGE;
+      }
+
       // Usage rides along with the stream; the last chunk to carry it holds the
       // total for the whole exchange, so the newest value wins.
       const total = chunk.usageMetadata?.totalTokenCount;
@@ -257,21 +262,25 @@ export async function explainCode(
   const fullPrompt = buildPrompt(EXPLAIN_SYSTEM, userPrompt);
 
   // Cancel existing request for this user
+  let controller: AbortController | undefined;
   if (userId) {
     const existing = activeRequests.get(userId);
     if (existing) existing.abort();
-    activeRequests.set(userId, new AbortController());
+    controller = new AbortController();
+    activeRequests.set(userId, controller);
   }
 
   try {
     return await streamToResponse(
       fullPrompt,
       res,
-      activeRequests.get(userId ?? '')?.signal,
+      controller?.signal,
       'explain',
     );
   } finally {
-    if (userId) activeRequests.delete(userId);
+    if (userId && controller && activeRequests.get(userId) === controller) {
+      activeRequests.delete(userId);
+    }
   }
 }
 
@@ -299,21 +308,25 @@ export async function suggestFix(
   const userPrompt = `Suggest a fix for this ${language} code:${errorSection}\n\n\`\`\`${language}\n${code}\n\`\`\``;
   const fullPrompt = buildPrompt(FIX_SYSTEM, userPrompt);
 
+  let controller: AbortController | undefined;
   if (userId) {
     const existing = activeRequests.get(userId);
     if (existing) existing.abort();
-    activeRequests.set(userId, new AbortController());
+    controller = new AbortController();
+    activeRequests.set(userId, controller);
   }
 
   try {
     return await streamToResponse(
       fullPrompt,
       res,
-      activeRequests.get(userId ?? '')?.signal,
+      controller?.signal,
       'fix',
     );
   } finally {
-    if (userId) activeRequests.delete(userId);
+    if (userId && controller && activeRequests.get(userId) === controller) {
+      activeRequests.delete(userId);
+    }
   }
 }
 
@@ -339,21 +352,25 @@ export async function generateTests(
   const userPrompt = `Generate unit tests for the following ${language} code:\n\n\`\`\`${language}\n${code}\n\`\`\``;
   const fullPrompt = buildPrompt(TEST_SYSTEM, userPrompt);
 
+  let controller: AbortController | undefined;
   if (userId) {
     const existing = activeRequests.get(userId);
     if (existing) existing.abort();
-    activeRequests.set(userId, new AbortController());
+    controller = new AbortController();
+    activeRequests.set(userId, controller);
   }
 
   try {
     return await streamToResponse(
       fullPrompt,
       res,
-      activeRequests.get(userId ?? '')?.signal,
+      controller?.signal,
       'test',
     );
   } finally {
-    if (userId) activeRequests.delete(userId);
+    if (userId && controller && activeRequests.get(userId) === controller) {
+      activeRequests.delete(userId);
+    }
   }
 }
 
@@ -398,15 +415,19 @@ export async function generateFromComment(
   const userPrompt = `Comment: ${comment}\n\nSurrounding ${language} code:\n\n\`\`\`${language}\n${code}\n\`\`\`\n\nImplement the code described by the comment.`;
   const fullPrompt = buildPrompt(IMPLEMENT_SYSTEM, userPrompt);
 
+  let controller: AbortController | undefined;
   if (userId) {
     const existing = activeRequests.get(userId);
     if (existing) existing.abort();
-    activeRequests.set(userId, new AbortController());
+    controller = new AbortController();
+    activeRequests.set(userId, controller);
   }
 
   try {
-    return await streamToResponse(fullPrompt, res, activeRequests.get(userId ?? '')?.signal);
+    return await streamToResponse(fullPrompt, res, controller?.signal);
   } finally {
-    if (userId) activeRequests.delete(userId);
+    if (userId && controller && activeRequests.get(userId) === controller) {
+      activeRequests.delete(userId);
+    }
   }
 }

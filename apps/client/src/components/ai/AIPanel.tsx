@@ -146,7 +146,7 @@ export function AIPanel({ getCode, language, roomNanoid, onInsertCode }: AIPanel
           <button
             key={feat}
             onClick={() => {
-              if (feat === 'fix') { setErrorMessage(''); streamAI('fix', { error: errorMessage || undefined }); }
+              if (feat === 'fix') { setErrorMessage(''); streamAI('fix', { errorMessage: errorMessage || undefined }); }
               else streamAI(feat);
             }}
             disabled={!isSignedIn || streaming}

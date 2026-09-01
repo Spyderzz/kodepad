@@ -221,44 +221,30 @@ router.post('/', requireAuth, async (req, res, next) => {
 
     const nanoid = generateNanoid(12);
 
-    const { data: room, error } = await supabase
-      .from('rooms')
-      .insert({
-        nanoid,
-        title: title.trim(),
-        description: description?.trim() ?? '',
-        room_type: room_type ?? 'public',
-        language: language ?? 'python',
-        tags: Array.isArray(tags)
+    // Insert room and owner membership atomically so a process crash or
+    // network drop between the two inserts cannot leave an orphaned room
+    // whose owner cannot be resolved.
+    const { data: rpcRoom, error } = await supabase
+      .rpc('create_room_with_owner', {
+        p_nanoid: nanoid,
+        p_title: title.trim(),
+        p_description: description?.trim() ?? '',
+        p_room_type: room_type ?? 'public',
+        p_language: language ?? 'python',
+        p_tags: Array.isArray(tags)
           ? tags.slice(0, 20).map((t: unknown) => String(t).slice(0, 50).trim()).filter(Boolean)
           : [],
-        owner_id: dbUserId,
-        spectator_delay: 0,
-        is_live: true,
+        p_owner_id: dbUserId,
+        p_spectator_delay: 0,
+        p_is_live: true,
       })
       .select()
       .single();
 
-    if (error) {
-      logger.error('Failed to create room', { error: error.message });
-      res.status(500).json({
-        success: false,
-        error: { code: 'CREATE_FAILED', message: 'Failed to create room' },
-      });
-      return;
-    }
+    const room = rpcRoom as RoomRow | null;
 
-    // Auto-insert owner as room_member with role 'owner'
-    const { error: memberError } = await supabase.from('room_members').insert({
-      room_id: room.id,
-      user_id: dbUserId,
-      role: 'owner',
-    });
-
-    if (memberError) {
-      logger.error('Failed to add owner to room_members — rolling back room', { error: memberError.message, room_id: room.id });
-      // Roll back: delete the orphaned room so it doesn't become unmanageable
-      await supabase.from('rooms').delete().eq('id', room.id);
+    if (error || !room) {
+      logger.error('Failed to create room', { error: error?.message });
       res.status(500).json({
         success: false,
         error: { code: 'CREATE_FAILED', message: 'Failed to create room' },
@@ -965,18 +951,27 @@ router.patch('/:nanoid/members/:userId', requireAuth, async (req, res, next) => 
 
     const targetUserId = req.params.userId as string;
 
-    const { error } = await supabase
+    const { data: updatedMembers, error } = await supabase
       .from('room_members')
       .update({ role })
       .eq('room_id', room.id)
       .eq('user_id', targetUserId)
-      .neq('role', 'owner'); // Prevent changing the owner's role
+      .neq('role', 'owner')
+      .select('id');
 
     if (error) {
       logger.error('Failed to update member role', { error: error.message, room_id: room.id });
       res.status(500).json({
         success: false,
         error: { code: 'UPDATE_FAILED', message: 'Failed to update member role' },
+      });
+      return;
+    }
+
+    if (!updatedMembers || updatedMembers.length === 0) {
+      res.status(404).json({
+        success: false,
+        error: { code: 'MEMBER_NOT_FOUND', message: 'Member not found in this room' },
       });
       return;
     }
@@ -1282,14 +1277,45 @@ router.get('/invites/:code', optionalAuth, async (req, res, next) => {
 
 router.get('/:nanoid/locks', optionalAuth, async (req, res, next) => {
   try {
+    const clerkId = getUserId(req as unknown as Record<string, unknown>);
     const nanoid = req.params.nanoid as string;
-    const room = await findRoomByNanoid(nanoid);
-    if (!room) {
+    const found = await findRoomForCaller(nanoid, clerkId);
+    if (!found) {
       res.status(404).json({
         success: false,
         error: { code: 'NOT_FOUND', message: 'Room not found' },
       });
       return;
+    }
+
+    const { room, membership } = found;
+
+    // Check if user is banned
+    if (membership?.role === 'banned') {
+      res.status(403).json({
+        success: false,
+        error: { code: 'BANNED', message: 'You have been banned from this room' },
+      });
+      return;
+    }
+
+    // Gate private and college rooms against unauthorized spectators
+    if (room.room_type === 'private' || room.room_type === 'college') {
+      if (!clerkId) {
+        res.status(401).json({
+          success: false,
+          error: { code: 'UNAUTHORIZED', message: 'Authentication required for this room' },
+        });
+        return;
+      }
+
+      if (!membership || !membership.role) {
+        res.status(403).json({
+          success: false,
+          error: { code: 'FORBIDDEN', message: 'You must join this room before viewing line locks' },
+        });
+        return;
+      }
     }
 
     const { data: locks, error } = await supabase
@@ -1492,14 +1518,45 @@ router.delete('/:nanoid/locks/:lockId', requireAuth, async (req, res, next) => {
 
 router.get('/:nanoid/messages', optionalAuth, async (req, res, next) => {
   try {
+    const clerkId = getUserId(req as unknown as Record<string, unknown>);
     const nanoid = req.params.nanoid as string;
-    const room = await findRoomByNanoid(nanoid);
-    if (!room) {
+    const found = await findRoomForCaller(nanoid, clerkId);
+    if (!found) {
       res.status(404).json({
         success: false,
         error: { code: 'NOT_FOUND', message: 'Room not found' },
       });
       return;
+    }
+
+    const { room, membership } = found;
+
+    // Check if user is banned
+    if (membership?.role === 'banned') {
+      res.status(403).json({
+        success: false,
+        error: { code: 'BANNED', message: 'You have been banned from this room' },
+      });
+      return;
+    }
+
+    // Gate private and college rooms
+    if (room.room_type === 'private' || room.room_type === 'college') {
+      if (!clerkId) {
+        res.status(401).json({
+          success: false,
+          error: { code: 'UNAUTHORIZED', message: 'Authentication required for this room' },
+        });
+        return;
+      }
+
+      if (!membership || !membership.role) {
+        res.status(403).json({
+          success: false,
+          error: { code: 'FORBIDDEN', message: 'You must join this room before viewing chat messages' },
+        });
+        return;
+      }
     }
 
     const limit = Math.min(parseInt(req.query.limit as string) || 50, 100);

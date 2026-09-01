@@ -305,6 +305,19 @@ async function initRoomDoc(roomNanoid: string, roomInfo: RoomInfo): Promise<Y.Do
       )
     : null;
 
+  // Relay live-doc awareness updates to the delayed doc so spectators in a
+  // delayed room see collaborators' cursors/selections through the same delay
+  // window as the code. Without this, the delayed doc's awareness instance
+  // would only hold spectators connected to it, never collaborators on the
+  // live doc.
+  if (spectatorDelay) {
+    const liveDoc = yDoc as WSSharedDoc;
+    const delayedDoc = getYDoc(delayedDocName(roomNanoid)) as WSSharedDoc;
+    if (liveDoc.awareness && delayedDoc.awareness) {
+      spectatorDelay.attachAwarenessRelay(liveDoc.awareness, delayedDoc.awareness);
+    }
+  }
+
   try {
     const { data: snapshot, error } = await supabase
       .from('room_snapshots')

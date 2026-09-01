@@ -366,7 +366,16 @@ router.post(
         return;
       }
 
-      const result = await challengeService.submitAnswer(session.id, dbUserId, req.body);
+      const { question_id, code } = (req.body ?? {}) as { question_id?: unknown; code?: unknown };
+      if (!question_id || typeof question_id !== 'string' || typeof code !== 'string') {
+        res.status(400).json({
+          success: false,
+          error: { code: 'BAD_REQUEST', message: 'question_id (string) and code (string) are required' },
+        });
+        return;
+      }
+
+      const result = await challengeService.submitAnswer(session.id, dbUserId, { question_id, code });
       if (!result.success) {
         res.status(400).json({ success: false, error: { code: 'SUBMIT_FAILED', message: result.message } });
         return;

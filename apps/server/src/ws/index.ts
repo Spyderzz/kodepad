@@ -5,7 +5,7 @@
 import type { IncomingMessage } from 'node:http';
 import type { WebSocket } from 'ws';
 import { logger } from '../lib/logger.js';
-import { handleYjsConnection } from './yjsHandler.js';
+import { handleYjsConnection, validateRoomAccess } from './yjsHandler.js';
 import { handleShadowConnection } from './shadowHandler.js';
 import { handleChallengeConnection } from './challengeHandler.js';
 import { handleChatEvent, registerChatClient, unregisterChatClient } from './chatHandler.js';
@@ -66,8 +66,15 @@ export async function handleWsConnection(ws: WebSocket, req: IncomingMessage): P
 
     logger.debug('Chat WS connection', { room: roomNanoid, hasToken: !!token });
 
-    // Resolve user auth
-    const { userId, username, avatarUrl } = await resolveAuth(token);
+    // Validate room access, privacy rules, and ban/kick status
+    const access = await validateRoomAccess(roomNanoid, token);
+    if ('error' in access) {
+      logger.warn('Chat WS connection rejected', { room: roomNanoid, error: access.error });
+      ws.close(access.code, access.error);
+      return;
+    }
+
+    const { dbUserId: userId, username, avatarUrl } = access.user;
 
     // Register the chat client
     registerChatClient(ws, roomNanoid, userId, username, avatarUrl);
