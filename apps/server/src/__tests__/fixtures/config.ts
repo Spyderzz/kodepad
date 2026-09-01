@@ -44,6 +44,8 @@ export const testConfig: ServerConfig = {
     connect_timeout_ms: 5_000,
   },
   redis: { url: 'redis://localhost:6379' },
+  sentry: { dsn: '', traces_sample_rate: 0.2 },
+  newrelic: { license_key: '' },
   judge0: { url: 'http://localhost:2358', auth_token: 'test', rate_limit_per_min: 10, timeout: 30000 },
   groq: { api_key: 'test', model: 'test', rate_limit_per_min: 20 },
   resend: { api_key: 're_test' },

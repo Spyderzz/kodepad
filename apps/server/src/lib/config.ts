@@ -91,6 +91,17 @@ export const config: ServerConfig = {
     url: optional('REDIS_URL', 'redis://localhost:6379'),
   },
 
+  sentry: {
+    dsn: optional('SENTRY_DSN', ''),
+    traces_sample_rate: optionalInt('SENTRY_TRACES_SAMPLE_RATE', 20) / 100,
+  },
+
+  // The New Relic agent reads NEW_RELIC_LICENSE_KEY from the environment itself;
+  // this entry exists only to drive the startup warning below.
+  newrelic: {
+    license_key: optional('NEW_RELIC_LICENSE_KEY', ''),
+  },
+
   judge0: {
     url: optional('JUDGE0_URL', 'http://localhost:2358'),
     auth_token: optional('JUDGE0_AUTH_TOKEN', ''), // optional — validated at runtime when /execute endpoints are used
@@ -206,6 +217,12 @@ export function validateConfig(): string[] {
     }
     if (!config.spaces.cdn_url) {
       warnings.push('SPACES_CDN_URL is not set — public recording playback will be served from the Spaces origin, with no edge caching.');
+    }
+    if (!config.sentry.dsn) {
+      warnings.push('SENTRY_DSN is not set — production error tracking and request tracing are disabled.');
+    }
+    if (!config.newrelic.license_key) {
+      warnings.push('NEW_RELIC_LICENSE_KEY is not set — the New Relic APM agent will idle and infrastructure/APM monitoring will be disabled.');
     }
     // A direct or session-mode URI here would defeat the point: one server
     // connection is held per pooled client and the pool stops being a pool.
