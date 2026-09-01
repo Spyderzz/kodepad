@@ -37,7 +37,9 @@
     "npm": ">=10.0.0"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "1.30.0",
     "@octokit/rest": "22.0.1",
+    "@supabase/server": "1.5.1",
     "resend": "6.17.2"
   }
 }

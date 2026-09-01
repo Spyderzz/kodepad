@@ -6,7 +6,7 @@
  */
 import { supabase } from './supabase.js';
 import { logger } from '../lib/logger.js';
-import type { AiFeature, AiSessionReport } from '@kodepad/shared';
+import type { AiFeature, AiSessionReport, McpToolInvocation } from '@kodepad/shared';
 
 // ─── Logging ─────────────────────────────────────────────────────────
 
@@ -180,6 +180,84 @@ function buildReport(
     features,
     languages,
     ai_code_blocks: aiCodeBlocks,
+    context_sources: aggregateContextSources(logs),
+  };
+}
+
+/**
+ * Aggregate tool usage from context_info.mcp_tools_used across all logs.
+ * Returns undefined when no row contributed (so the field is absent, not zero-valued).
+ * Defensive against malformed rows (strings, numbers, arrays of nulls).
+ */
+function aggregateContextSources(
+  logs: AiLogRow[],
+): AiSessionReport['context_sources'] {
+  let totalToolCalls = 0;
+  let cachedCalls = 0;
+  let totalToolMs = 0;
+  const bySourceMap = new Map<string, {
+    server: string;
+    tool: string;
+    calls: number;
+    targets: Set<string>;
+  }>();
+
+  for (const log of logs) {
+    const ctx = log.context_info;
+    if (!ctx || typeof ctx !== 'object') continue;
+    const toolsUsed = (ctx as Record<string, unknown>).mcp_tools_used;
+    if (!Array.isArray(toolsUsed)) continue;
+
+    for (const raw of toolsUsed) {
+      // Defensive: skip malformed entries
+      if (!raw || typeof raw !== 'object') continue;
+      const inv = raw as Record<string, unknown>;
+
+      // Validate required shape — skip if missing
+      if (typeof inv.server !== 'string' || typeof inv.tool !== 'string') continue;
+
+      const server = inv.server as string;
+      const tool = inv.tool as string;
+      const summary = typeof inv.summary === 'string' ? inv.summary : '';
+      const ok = inv.ok === true;
+      const cached = inv.cached === true;
+      const durationMs = typeof inv.duration_ms === 'number' ? inv.duration_ms : 0;
+
+      if (!ok) continue; // Only count successful calls
+
+      totalToolCalls += 1;
+      if (cached) cachedCalls += 1;
+      totalToolMs += durationMs;
+
+      const key = `${server}::${tool}`;
+      let entry = bySourceMap.get(key);
+      if (!entry) {
+        entry = { server, tool, calls: 0, targets: new Set() };
+        bySourceMap.set(key, entry);
+      }
+      entry.calls += 1;
+      if (summary) entry.targets.add(summary);
+    }
+  }
+
+  if (totalToolCalls === 0) return undefined;
+
+  // Convert to array and sort by call count descending
+  const bySource = [...bySourceMap.values()]
+    .sort((a, b) => b.calls - a.calls)
+    .map((e) => ({
+      server: e.server,
+      tool: e.tool,
+      calls: e.calls,
+      // Cap at 20 distinct targets
+      targets: [...e.targets].slice(0, 20),
+    }));
+
+  return {
+    total_tool_calls: totalToolCalls,
+    cached_calls: cachedCalls,
+    total_tool_ms: totalToolMs,
+    by_source: bySource,
   };
 }
 
@@ -340,6 +418,47 @@ export async function generateAiReportPdf(report: AiSessionReport): Promise<Uint
       if (y < 50) {
         page = doc.addPage([WIDTH, HEIGHT]);
         y = HEIGHT - margin;
+      }
+    }
+  }
+  y -= 8;
+
+  // ── Context sources consulted ──
+  if (report.context_sources && report.context_sources.total_tool_calls > 0) {
+    page.drawText('Context Sources Consulted', { x: margin, y, size: 14, font: bold });
+    y -= 20;
+
+    const cs = report.context_sources;
+    const totalSec = (cs.total_tool_ms / 1000).toFixed(1);
+    page.drawText(
+      `${cs.total_tool_calls} tool calls (${cs.cached_calls} served from cache) · ${totalSec}s total`,
+      { x: margin, y, size: 10, font, color: muted },
+    );
+    y -= 18;
+
+    for (const src of cs.by_source) {
+      if (y < 50) {
+        page = doc.addPage([WIDTH, HEIGHT]);
+        y = HEIGHT - margin;
+      }
+
+      page.drawText(
+        `${src.server} · ${src.tool}  ${src.calls} calls`,
+        { x: margin, y, size: 10, font },
+      );
+      y -= 13;
+
+      if (src.targets.length > 0) {
+        const targetsStr = src.targets.join(', ');
+        page.drawText(targetsStr, {
+          x: margin + 10,
+          y,
+          size: 9,
+          font,
+          color: muted,
+          maxWidth: WIDTH - 2 * margin - 10,
+        });
+        y -= 14;
       }
     }
   }

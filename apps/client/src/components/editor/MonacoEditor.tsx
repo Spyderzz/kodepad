@@ -209,6 +209,13 @@ function MonacoEditor({
     const model = editor.getModel();
     modelRef.current = model;
 
+    // Yjs binding (works with live WS provider or a read-only replay doc)
+    if (yDoc) {
+      const ytext = yDoc.getText('code');
+      const awareness = provider ? provider.awareness : undefined;
+      const binding = new MonacoBinding(ytext, model!, new Set([editor]), awareness);
+      bindingRef.current = binding;
+    }
     // ─── Ghost Text Keyboard ──────────────────────────────
 
     const ghostKeyDisposable = editor.onKeyDown((e) => {

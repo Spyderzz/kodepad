@@ -9,7 +9,7 @@
 import type { IncomingMessage } from 'node:http';
 import type { WebSocket } from 'ws';
 import * as Y from 'yjs';
-import { setupWSConnection, docs as yDocs } from 'y-websocket/bin/utils';
+import { setupWSConnection, getYDoc, docs as yDocs } from 'y-websocket/bin/utils';
 import type { WSSharedDoc } from 'y-websocket/bin/utils';
 
 const yDocsMap = yDocs as Map<string, WSSharedDoc | Y.Doc>;
@@ -24,12 +24,21 @@ const shadowDocs = new Map<string, Y.Doc>();
 const shadowRefCounts = new Map<string, number>();
 
 /**
- * Clean up a shadow doc from the in-memory maps.
+ * Clean up a shadow doc from the in-memory maps and disconnect active sockets.
  * Called externally (e.g. on reject/merge) and internally when ref count drops to 0.
  */
 export function cleanupShadowDoc(requestId: string): void {
-  const doc = shadowDocs.get(requestId);
+  const doc = yDocsMap.get(requestId) ?? shadowDocs.get(requestId);
   if (doc) {
+    if ('conns' in doc && doc.conns instanceof Map) {
+      for (const [conn] of doc.conns) {
+        try {
+          conn.close(4003, 'Shadow document closed');
+        } catch {
+          // Socket error
+        }
+      }
+    }
     doc.destroy();
     shadowDocs.delete(requestId);
     shadowRefCounts.delete(requestId);
@@ -108,20 +117,28 @@ export async function handleShadowConnection(
       return;
     }
 
-    // Get or create shadow YDoc
-    let shadowDoc = shadowDocs.get(requestId);
+    // Get or create shadow WSSharedDoc through y-websocket
+    let shadowDoc = yDocsMap.get(requestId);
     if (!shadowDoc) {
       const createdDoc = await getOrCreateShadowDoc(roomNanoid, requestId);
       if (!createdDoc) {
         ws.close(4004, 'Shadow document has expired');
         return;
       }
-      shadowDocs.set(requestId, createdDoc);
-      shadowDoc = createdDoc;
-    }
+      // Initialize the shared doc in y-websocket's map
+      const sharedDoc = getYDoc(requestId, true);
+      const stateUpdate = Y.encodeStateAsUpdate(createdDoc);
+      Y.applyUpdate(sharedDoc, stateUpdate);
+      createdDoc.destroy();
 
-    // Register with y-websocket docs map so setupWSConnection uses our shadowDoc
-    yDocsMap.set(requestId, shadowDoc);
+      // Hook up debounced persistence on the shared doc
+      sharedDoc.on('update', () => {
+        // Debounced persistence is handled by contributions service
+        getOrCreateShadowDoc(roomNanoid, requestId).catch(() => {});
+      });
+
+      shadowDoc = sharedDoc;
+    }
 
     // BUG-026 fix: pass docName explicitly so y-websocket finds the correct doc
     // in its internal map rather than deriving a name from the URL path.

@@ -22,10 +22,42 @@ import type { AIStreamResult } from '../services/gemini.js';
 import { supabase } from '../services/supabase.js';
 import { logAiUsage, markAiUsageAccepted } from '../services/aiUsage.js';
 import { logger } from '../lib/logger.js';
+import { mcpManager } from '../services/mcp/mcpManager.js';
+import { runAgenticLoop } from '../services/mcp/mcpOrchestrator.js';
+import type { AgenticResult } from '../services/mcp/mcpOrchestrator.js';
+import type { GeminiGenerateFunction } from '../services/mcp/mcpOrchestrator.js';
 
 const router = Router();
 
 // ─── Helpers ─────────────────────────────────────────────────────────
+
+/**
+ * Create a Gemini generate function wrapper for the orchestrator.
+ * This wraps client.models.generateContentStream to match the expected signature.
+ */
+function createGenerateFunction(): GeminiGenerateFunction {
+  return async (params) => {
+    const { getClient } = await import('../services/gemini.js');
+    const client = getClient();
+    const stream = await client.models.generateContentStream({
+      model: params.model,
+      contents: params.contents as string,
+      config: {
+        systemInstruction: params.config.systemInstruction,
+        maxOutputTokens: params.config.maxOutputTokens,
+        temperature: params.config.temperature,
+        ...(params.config.tools ? { tools: params.config.tools } : {}),
+      },
+    });
+    // Cast to the expected async iterable type - the SDK returns AsyncGenerator
+    // which is compatible with AsyncIterable
+    return stream as unknown as AsyncIterable<{
+      text?: string;
+      functionCalls?: Array<{ name?: string; args?: Record<string, unknown> }>;
+      usageMetadata?: { totalTokenCount?: number };
+    }>;
+  };
+}
 
 /**
  * Resolve a room UUID from a room nanoid (or null if not provided/invalid).
@@ -269,13 +301,42 @@ router.post(
 
     // Declared out here because the usage log in `finally` needs it.
     let usage: AIStreamResult = { text: '', tokens: 0 };
+    let agenticResult: AgenticResult | null = null;
 
     try {
-      usage = await explainCode(
-        { code, language: language ?? 'plaintext' },
-        res,
-        userId,
-      );
+      // Use orchestrator if MCP is enabled and room context is available
+      if (config.mcp.enabled && mcpManager.hasTools() && roomNanoid) {
+        const systemInstruction = `You are a senior developer teaching a peer. Explain the provided code clearly and concisely.
+
+Rules:
+- Focus on what the code does, why it works that way, and any notable patterns
+- Use bullet points for clarity
+- Keep explanations under 300 words
+- Mention language-specific idioms when relevant
+- If the code has bugs or issues, point them out politely`;
+
+        const userPrompt = `Explain the following ${language ?? 'plaintext'} code:\n\n\`\`\`${language ?? 'plaintext'}\n${code}\n\`\`\``;
+
+        agenticResult = await runAgenticLoop({
+          kind: 'explain',
+          systemInstruction,
+          userPrompt,
+          roomNanoid,
+          userId,
+          res,
+          abortSignal: undefined,
+          cacheKind: 'explain',
+        }, createGenerateFunction());
+
+        usage = { text: agenticResult.text, tokens: agenticResult.tokens };
+      } else {
+        // Fall back to direct Gemini streaming (no tools)
+        usage = await explainCode(
+          { code, language: language ?? 'plaintext' },
+          res,
+          userId,
+        );
+      }
     } catch (err) {
       // If response hasn't ended yet, send error
       try {
@@ -290,7 +351,13 @@ router.post(
         const dbUserId = await resolveDbUserId(userId);
         const roomId = await resolveRoomIdFromNanoid(roomNanoid);
         if (dbUserId && roomId) {
-          await logAiUsage(roomId, dbUserId, 'explain', language ?? 'plaintext', usage.tokens, null, { char_count: code.length });
+          const contextInfo: Record<string, unknown> = { char_count: code.length };
+          if (agenticResult?.usedTools) {
+            contextInfo.mcp_tools_used = agenticResult.toolsUsed;
+            contextInfo.mcp_rounds = agenticResult.rounds;
+            contextInfo.mcp_tool_ms = agenticResult.toolMs;
+          }
+          await logAiUsage(roomId, dbUserId, 'explain', language ?? 'plaintext', usage.tokens, null, contextInfo);
         }
       }
     }
@@ -336,13 +403,45 @@ router.post(
     const roomNanoid = req.body?.room_nanoid as string | undefined;
 
     let usage: AIStreamResult = { text: '', tokens: 0 };
+    let agenticResult: AgenticResult | null = null;
 
     try {
-      usage = await suggestFix(
-        { code, language: language ?? 'plaintext', errorMessage },
-        res,
-        userId,
-      );
+      // Use orchestrator if MCP is enabled and room context is available
+      if (config.mcp.enabled && mcpManager.hasTools() && roomNanoid) {
+        const systemInstruction = `You are a debugging expert. Given an error message and the surrounding code, suggest a specific fix.
+
+Rules:
+- Identify the root cause of the error
+- Provide the corrected code snippet
+- Explain why the fix works in 1-2 sentences
+- Only show the changed lines, not the entire file
+- If the error message doesn't match the code, say so`;
+
+        const errorSection = errorMessage
+          ? `\nError message:\n\`\`\`\n${errorMessage}\n\`\`\``
+          : '';
+        const userPrompt = `Suggest a fix for this ${language ?? 'plaintext'} code:${errorSection}\n\n\`\`\`${language ?? 'plaintext'}\n${code}\n\`\`\``;
+
+        agenticResult = await runAgenticLoop({
+          kind: 'fix',
+          systemInstruction,
+          userPrompt,
+          roomNanoid,
+          userId,
+          res,
+          abortSignal: undefined,
+          cacheKind: 'fix',
+        }, createGenerateFunction());
+
+        usage = { text: agenticResult.text, tokens: agenticResult.tokens };
+      } else {
+        // Fall back to direct Gemini streaming (no tools)
+        usage = await suggestFix(
+          { code, language: language ?? 'plaintext', errorMessage },
+          res,
+          userId,
+        );
+      }
     } catch (err) {
       try {
         res.write(`data: ${JSON.stringify({ error: 'Fix suggestion failed', done: true })}\n\n`);
@@ -355,7 +454,13 @@ router.post(
         const dbUserId = await resolveDbUserId(userId);
         const roomId = await resolveRoomIdFromNanoid(roomNanoid);
         if (dbUserId && roomId) {
-          await logAiUsage(roomId, dbUserId, 'fix', language ?? 'plaintext', usage.tokens, null, { char_count: code.length, error_message: errorMessage });
+          const contextInfo: Record<string, unknown> = { char_count: code.length, error_message: errorMessage };
+          if (agenticResult?.usedTools) {
+            contextInfo.mcp_tools_used = agenticResult.toolsUsed;
+            contextInfo.mcp_rounds = agenticResult.rounds;
+            contextInfo.mcp_tool_ms = agenticResult.toolMs;
+          }
+          await logAiUsage(roomId, dbUserId, 'fix', language ?? 'plaintext', usage.tokens, null, contextInfo);
         }
       }
     }
@@ -399,13 +504,42 @@ router.post(
     const userId = ((req as unknown as Record<string, unknown>).user as { sub?: string })?.sub;
     const roomNanoid = req.body?.room_nanoid as string | undefined;
     let usage: AIStreamResult = { text: '', tokens: 0 };
+    let agenticResult: AgenticResult | null = null;
 
     try {
-      usage = await generateTests(
-        { code, language: language ?? 'plaintext' },
-        res,
-        userId,
-      );
+      // Use orchestrator if MCP is enabled and room context is available
+      if (config.mcp.enabled && mcpManager.hasTools() && roomNanoid) {
+        const systemInstruction = `You are a testing expert. Generate comprehensive unit tests for the provided code.
+
+Rules:
+- Use the testing framework appropriate for the language (jest for JS/TS, pytest for Python, etc.)
+- Cover: happy path, edge cases, error conditions
+- Include meaningful test descriptions
+- Keep tests readable and well-structured
+- Return ONLY the test code, no explanation`;
+
+        const userPrompt = `Generate unit tests for the following ${language ?? 'plaintext'} code:\n\n\`\`\`${language ?? 'plaintext'}\n${code}\n\`\`\``;
+
+        agenticResult = await runAgenticLoop({
+          kind: 'test',
+          systemInstruction,
+          userPrompt,
+          roomNanoid,
+          userId,
+          res,
+          abortSignal: undefined,
+          cacheKind: 'test',
+        }, createGenerateFunction());
+
+        usage = { text: agenticResult.text, tokens: agenticResult.tokens };
+      } else {
+        // Fall back to direct Gemini streaming (no tools)
+        usage = await generateTests(
+          { code, language: language ?? 'plaintext' },
+          res,
+          userId,
+        );
+      }
     } catch (err) {
       try {
         res.write(`data: ${JSON.stringify({ error: 'Test generation failed', done: true })}\n\n`);
@@ -418,7 +552,13 @@ router.post(
         const dbUserId = await resolveDbUserId(userId);
         const roomId = await resolveRoomIdFromNanoid(roomNanoid);
         if (dbUserId && roomId) {
-          await logAiUsage(roomId, dbUserId, 'test', language ?? 'plaintext', usage.tokens, null, { char_count: code.length, code: usage.text });
+          const contextInfo: Record<string, unknown> = { char_count: code.length, code: usage.text };
+          if (agenticResult?.usedTools) {
+            contextInfo.mcp_tools_used = agenticResult.toolsUsed;
+            contextInfo.mcp_rounds = agenticResult.rounds;
+            contextInfo.mcp_tool_ms = agenticResult.toolMs;
+          }
+          await logAiUsage(roomId, dbUserId, 'test', language ?? 'plaintext', usage.tokens, null, contextInfo);
         }
       }
     }
@@ -486,16 +626,53 @@ router.post(
     });
 
     try {
-      const usage = await generateFromComment(
-        { comment, code, language: language ?? 'plaintext' },
-        res,
-        userId,
-      );
+      let usage: AIStreamResult = { text: '', tokens: 0 };
+      let agenticResult: AgenticResult | null = null;
+
+      // Use orchestrator if MCP is enabled and room context is available
+      if (config.mcp.enabled && mcpManager.hasTools() && room_nanoid) {
+        const systemInstruction = `You are a code implementation assistant. Given a comment describing what to implement and the surrounding code context, generate the implementation code.
+
+Rules:
+- Return ONLY the implementation code — no explanations, no surrounding commentary
+- Match the language and style of the provided code
+- Implement exactly what the comment describes
+- Use the surrounding code's conventions (naming, formatting)
+- If the comment is ambiguous, make a reasonable interpretation and note it in a code comment`;
+
+        const userPrompt = `Comment: ${comment}\n\nSurrounding ${language ?? 'plaintext'} code:\n\n\`\`\`${language ?? 'plaintext'}\n${code}\n\`\`\`\n\nImplement the code described by the comment.`;
+
+        agenticResult = await runAgenticLoop({
+          kind: 'implement',
+          systemInstruction,
+          userPrompt,
+          roomNanoid: room_nanoid,
+          userId,
+          res,
+          abortSignal: undefined,
+          // No cacheKind for implement — it's deliberately not cached
+        }, createGenerateFunction());
+
+        usage = { text: agenticResult.text, tokens: agenticResult.tokens };
+      } else {
+        // Fall back to direct Gemini streaming (no tools)
+        usage = await generateFromComment(
+          { comment, code, language: language ?? 'plaintext' },
+          res,
+          userId,
+        );
+      }
 
       if (room_nanoid) {
         const roomId = await resolveRoomIdFromNanoid(room_nanoid);
         if (roomId) {
-          await logAiUsage(roomId, user.id, 'implement', language ?? 'plaintext', usage.tokens, true, { char_count: code.length, code: usage.text });
+          const contextInfo: Record<string, unknown> = { char_count: code.length, code: usage.text };
+          if (agenticResult?.usedTools) {
+            contextInfo.mcp_tools_used = agenticResult.toolsUsed;
+            contextInfo.mcp_rounds = agenticResult.rounds;
+            contextInfo.mcp_tool_ms = agenticResult.toolMs;
+          }
+          await logAiUsage(roomId, user.id, 'implement', language ?? 'plaintext', usage.tokens, true, contextInfo);
         }
       }
     } catch (err) {
@@ -543,5 +720,41 @@ router.post('/:logId/accepted', requireAuth, async (req: Request, res: Response,
     next(err);
   }
 });
+
+// ─── MCP Context Status ────────────────────────────────────────────
+
+/**
+ * GET /api/v1/ai/context-status
+ *
+ * Returns the current MCP status: enabled state, connected servers,
+ * available tools, and configured limits.
+ * Read-only, requires auth, returns nothing room-specific.
+ */
+router.get(
+  '/context-status',
+  requireAuth,
+  async (_req: Request, res: Response) => {
+    const servers = mcpManager.getStatus();
+    const tools = mcpManager.listTools().map((t) => ({
+      name: t.qualifiedName,
+      server: t.serverName,
+      description: t.description,
+    }));
+
+    res.json({
+      success: true,
+      data: {
+        enabled: config.mcp.enabled,
+        servers,
+        tools,
+        limits: {
+          max_tool_rounds: config.mcp.max_tool_rounds,
+          tool_budget_ms: config.mcp.tool_budget_ms,
+          max_tool_response_tokens: config.mcp.max_tool_response_tokens,
+        },
+      },
+    });
+  },
+);
 
 export default router;

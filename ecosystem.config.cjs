@@ -7,7 +7,11 @@ module.exports = {
       cwd: __dirname,
       instances: 1,
       exec_mode: 'fork',
-      node_args: '--max-old-space-size=1536',
+      // The ESM loader + require pair is how the New Relic agent instruments an
+      // ESM app. Without NEW_RELIC_LICENSE_KEY set, the agent logs a warning and
+      // idles, so this is safe to leave in place unconditionally.
+      node_args:
+        '--max-old-space-size=1536 --experimental-loader newrelic/esm-loader.mjs -r newrelic',
       env: {
         NODE_ENV: 'production',
       },

@@ -421,7 +421,7 @@ export function ejectChatUser(roomId: string, userId: string): void {
   const clients = roomClients[roomId];
   if (!clients) return;
 
-  for (const client of clients) {
+  for (const client of [...clients]) {
     if (client.userId === userId) {
       try {
         client.ws.close(4003, 'Kicked or banned from room');
@@ -437,6 +437,9 @@ export function ejectChatUser(roomId: string, userId: string): void {
     delete roomClients[roomId];
   }
 }
+
+/** Alias for ejectChatUser for backward compatibility */
+export const disconnectChatUser = ejectChatUser;
 
 // ─── Message History ────────────────────────────────────────────
 
