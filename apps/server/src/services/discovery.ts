@@ -10,6 +10,8 @@ import { logger } from '../lib/logger.js';
 
 const TRENDING_KEY = 'room:trending';
 const ACTIVITY_TTL = 120; // 2 min TTL for individual activity keys
+const LANGUAGES_CACHE_KEY = 'cache:discover:languages';
+const LANGUAGES_CACHE_TTL = 300; // 5 min TTL
 
 const MAX_SEARCH_LENGTH = 80;
 
@@ -141,6 +143,8 @@ function toFeedRoom(
   };
 }
 
+const DISCOVER_CACHE_TTL = 15; // 15s cache for discovery feeds to reduce Supabase query latency
+
 /**
  * Query the discover feed with filters.
  */
@@ -161,6 +165,18 @@ export async function discoverRooms(params: {
 }> {
   const limit = Math.min(params.limit ?? 20, 50);
   const offset = params.offset ?? 0;
+  const search = sanitizeSearchTerm(params.q);
+
+  // Generate cache key for high-frequency discovery queries
+  const cacheKey = `cache:discover:${params.tab ?? 'live'}:${params.language ?? 'all'}:${params.college_id ?? 'all'}:${search ?? 'none'}:${limit}:${offset}`;
+  try {
+    const cached = await redis.get(cacheKey);
+    if (cached) {
+      return JSON.parse(cached);
+    }
+  } catch {
+    // Ignore Redis errors and proceed with direct query
+  }
 
   // Trending tab: use Redis sorted set
   if (params.tab === 'trending') {
@@ -185,7 +201,13 @@ export async function discoverRooms(params: {
         scored.sort((a: Record<string, unknown>, b: Record<string, unknown>) =>
           (b.trending_score as number) - (a.trending_score as number));
 
-        return { rooms: scored.slice(offset, offset + limit), total: scored.length };
+        const result = { rooms: scored.slice(offset, offset + limit), total: scored.length };
+        try {
+          await redis.setex(cacheKey, DISCOVER_CACHE_TTL, JSON.stringify(result));
+        } catch {
+          // Ignore cache write error
+        }
+        return result;
       }
     }
 
@@ -254,14 +276,28 @@ export async function discoverRooms(params: {
   // `toFeedRoom` flattens away.
   const rows = (rooms ?? []) as unknown as Array<Record<string, unknown>>;
   const roomList = rows.map((r) => toFeedRoom(r));
+  const finalResult = { rooms: roomList, total: count ?? roomList.length };
 
-  return { rooms: roomList, total: count ?? roomList.length };
+  try {
+    await redis.setex(cacheKey, DISCOVER_CACHE_TTL, JSON.stringify(finalResult));
+  } catch {
+    // Ignore Redis cache write error
+  }
+
+  return finalResult;
 }
 
 /**
  * Get list of available languages for filtering.
  */
 export async function getLanguages(): Promise<string[]> {
+  try {
+    const cached = await redis.get(LANGUAGES_CACHE_KEY);
+    if (cached) return JSON.parse(cached);
+  } catch {
+    // Cache miss fallback
+  }
+
   const { data } = await supabaseRead
     .from('rooms')
     .select('language')
@@ -269,5 +305,13 @@ export async function getLanguages(): Promise<string[]> {
     .is('closed_at', null);
 
   if (!data) return [];
-  return [...new Set(data.map((r: { language: string }) => r.language))].sort();
+  const uniqueLangs = Array.from(new Set(data.map((r: { language: string }) => r.language))).sort();
+
+  try {
+    await redis.setex(LANGUAGES_CACHE_KEY, LANGUAGES_CACHE_TTL, JSON.stringify(uniqueLangs));
+  } catch {
+    // Ignore Redis error
+  }
+
+  return uniqueLangs;
 }

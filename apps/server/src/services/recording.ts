@@ -302,13 +302,28 @@ export async function getSegments(
  * Get recording metadata (aggregate stats).
  */
 export async function getRecordingMeta(roomId: string): Promise<RecordingMeta> {
-  const { data, error } = await supabase
-    .from('recording_segments')
-    .select('segment_index, start_timestamp, end_timestamp, update_count')
-    .eq('room_id', roomId)
-    .order('segment_index', { ascending: true });
+  const [firstRes, lastRes, countRes] = await Promise.all([
+    supabase
+      .from('recording_segments')
+      .select('start_timestamp')
+      .eq('room_id', roomId)
+      .order('segment_index', { ascending: true })
+      .limit(1)
+      .maybeSingle(),
+    supabase
+      .from('recording_segments')
+      .select('end_timestamp')
+      .eq('room_id', roomId)
+      .order('segment_index', { ascending: false })
+      .limit(1)
+      .maybeSingle(),
+    supabase
+      .from('recording_segments')
+      .select('update_count', { count: 'exact' })
+      .eq('room_id', roomId),
+  ]);
 
-  if (error || !data || data.length === 0) {
+  if (!firstRes.data || !lastRes.data || !countRes.data || countRes.data.length === 0) {
     return {
       totalSegments: 0,
       totalUpdates: 0,
@@ -318,13 +333,13 @@ export async function getRecordingMeta(roomId: string): Promise<RecordingMeta> {
     };
   }
 
-  const totalUpdates = data.reduce((sum, s) => sum + s.update_count, 0);
-  const startedAt = data[0].start_timestamp;
-  const endedAt = data[data.length - 1].end_timestamp;
+  const totalUpdates = countRes.data.reduce((sum, s: { update_count: number }) => sum + (s.update_count ?? 0), 0);
+  const startedAt = firstRes.data.start_timestamp;
+  const endedAt = lastRes.data.end_timestamp;
   const durationMs = new Date(endedAt).getTime() - new Date(startedAt).getTime();
 
   return {
-    totalSegments: data.length,
+    totalSegments: countRes.count ?? countRes.data.length,
     totalUpdates,
     durationMs,
     startedAt,

@@ -226,8 +226,6 @@ router.delete('/me', requireAuth, async (req, res, next) => {
         await supabase.from('rooms').update({ is_live: false, closed_at: new Date().toISOString() }).in('id', roomIds);
         // Revoke all active invites for owned rooms
         await supabase.from('room_invites').update({ revoked: true }).in('room_id', roomIds);
-        // Remove line locks created by this user
-        await supabase.from('line_locks').delete().eq('user_id', user.id);
       }
       // Remove the user from all room_members (they can't act on memberships anymore)
       await supabase.from('room_members').delete().eq('user_id', user.id);

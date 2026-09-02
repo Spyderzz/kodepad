@@ -1,7 +1,7 @@
 /**
  * Contribution Flow Tests
  */
-import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import * as Y from 'yjs';
 
 // ─── Mocks ──────────────────────────────────────────────────────

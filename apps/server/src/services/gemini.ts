@@ -31,32 +31,13 @@ export function getClient(): GoogleGenAI {
 
 // ─── System Prompts ──────────────────────────────────────────────
 
-const EXPLAIN_SYSTEM = `You are a senior developer teaching a peer. Explain the provided code clearly and concisely.
+const EXPLAIN_SYSTEM = `Senior dev teaching a peer. Explain the code: what it does, why it works, any notable patterns or bugs. Bullet points. Under 200 words. No preamble.`;
 
-Rules:
-- Focus on what the code does, why it works that way, and any notable patterns
-- Use bullet points for clarity
-- Keep explanations under 300 words
-- Mention language-specific idioms when relevant
-- If the code has bugs or issues, point them out politely`;
+const FIX_SYSTEM = `Debugging expert. Given an error and surrounding code, return only the corrected snippet plus a one-line reason. No prose preamble.`;
 
-const FIX_SYSTEM = `You are a debugging expert. Given an error message and the surrounding code, suggest a specific fix.
+const TEST_SYSTEM = `Testing expert. Generate unit tests for the language's idiomatic framework. Cover happy path, edges, errors. Return only test code, no prose.`;
 
-Rules:
-- Identify the root cause of the error
-- Provide the corrected code snippet
-- Explain why the fix works in 1-2 sentences
-- Only show the changed lines, not the entire file
-- If the error message doesn't match the code, say so`;
-
-const TEST_SYSTEM = `You are a testing expert. Generate comprehensive unit tests for the provided code.
-
-Rules:
-- Use the testing framework appropriate for the language (jest for JS/TS, pytest for Python, etc.)
-- Cover: happy path, edge cases, error conditions
-- Include meaningful test descriptions
-- Keep tests readable and well-structured
-- Return ONLY the test code, no explanation`;
+const IMPLEMENT_SYSTEM = `Implementation assistant. Given a comment and surrounding code, return only the implementation matching the language and style. No explanations, no fences.`;
 
 // ─── Rate limiting ──────────────────────────────────────────────
 
@@ -258,7 +239,9 @@ export async function explainCode(
     return NO_USAGE;
   }
 
-  const userPrompt = `Explain the following ${language} code:\n\n\`\`\`${language}\n${code}\n\`\`\``;
+  // Cap at ~8 KB so a 200 KB file can't blow the token budget on a single ask.
+  const trimmed = code.length > 8000 ? `${code.slice(0, 8000)}\n…(truncated)` : code;
+  const userPrompt = `${language}:\n\`\`\`\n${trimmed}\n\`\`\``;
   const fullPrompt = buildPrompt(EXPLAIN_SYSTEM, userPrompt);
 
   // Cancel existing request for this user
@@ -303,9 +286,10 @@ export async function suggestFix(
   }
 
   const errorSection = errorMessage
-    ? `\nError message:\n\`\`\`\n${errorMessage}\n\`\`\``
+    ? `\nError:\n\`\`\`\n${errorMessage.slice(0, 2000)}\n\`\`\``
     : '';
-  const userPrompt = `Suggest a fix for this ${language} code:${errorSection}\n\n\`\`\`${language}\n${code}\n\`\`\``;
+  const trimmed = code.length > 6000 ? `${code.slice(0, 6000)}\n…(truncated)` : code;
+  const userPrompt = `${language}:${errorSection}\n\`\`\`\n${trimmed}\n\`\`\``;
   const fullPrompt = buildPrompt(FIX_SYSTEM, userPrompt);
 
   let controller: AbortController | undefined;
@@ -349,7 +333,8 @@ export async function generateTests(
     return NO_USAGE;
   }
 
-  const userPrompt = `Generate unit tests for the following ${language} code:\n\n\`\`\`${language}\n${code}\n\`\`\``;
+  const trimmed = code.length > 6000 ? `${code.slice(0, 6000)}\n…(truncated)` : code;
+  const userPrompt = `${language}:\n\`\`\`\n${trimmed}\n\`\`\``;
   const fullPrompt = buildPrompt(TEST_SYSTEM, userPrompt);
 
   let controller: AbortController | undefined;
@@ -379,15 +364,6 @@ export async function generateTests(
  * Streams code tokens to the SSE response.
  * Returns the generated text and its token usage for usage logging.
  */
-const IMPLEMENT_SYSTEM = `You are a code implementation assistant. Given a comment describing what to implement and the surrounding code context, generate the implementation code.
-
-Rules:
-- Return ONLY the implementation code — no explanations, no surrounding commentary
-- Match the language and style of the provided code
-- Implement exactly what the comment describes
-- Use the surrounding code's conventions (naming, formatting)
-- If the comment is ambiguous, make a reasonable interpretation and note it in a code comment`;
-
 export interface ImplementRequest {
   comment: string;
   code: string;
@@ -412,7 +388,8 @@ export async function generateFromComment(
     return NO_USAGE;
   }
 
-  const userPrompt = `Comment: ${comment}\n\nSurrounding ${language} code:\n\n\`\`\`${language}\n${code}\n\`\`\`\n\nImplement the code described by the comment.`;
+  const trimmed = code.length > 6000 ? `${code.slice(0, 6000)}\n…(truncated)` : code;
+  const userPrompt = `Comment: ${comment.slice(0, 500)}\nCode:\n\`\`\`${language}\n${trimmed}\n\`\`\``;
   const fullPrompt = buildPrompt(IMPLEMENT_SYSTEM, userPrompt);
 
   let controller: AbortController | undefined;

@@ -239,6 +239,29 @@ export interface ExecutionStatus {
 
 // ─── AI ──────────────────────────────────────────────────────
 
+export type AiProvider = 'gemini' | 'groq' | 'openrouter' | 'openai' | 'anthropic';
+
+export type ByoProvider = 'openai' | 'anthropic' | 'gemini';
+
+export interface UserAiKeyDto {
+  id: string;
+  provider: ByoProvider;
+  key_hint: string;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SaveAiKeyRequest {
+  provider: ByoProvider;
+  api_key: string;
+}
+
+export interface AiProviderStatusDto {
+  pooled_providers: Array<{ name: AiProvider; available: boolean; model: string }>;
+  byo_keys: UserAiKeyDto[];
+}
+
 export interface GhostTextRequest {
   context_before: string;
   context_after: string;
@@ -713,6 +736,7 @@ export interface ServerConfig {
 
   resend: {
     api_key: string;
+    from_email?: string;
   };
 
   github: {
@@ -727,6 +751,15 @@ export interface ServerConfig {
     pro_model: string;
     rate_limit_per_min: number;
   };
+
+  openrouter: {
+    api_key: string;
+    assist_model: string;
+    complete_model: string;
+    rate_limit_per_min: number;
+  };
+
+  ai_keys_master_key: string;
 
   admin: {
     clerk_ids: string[];

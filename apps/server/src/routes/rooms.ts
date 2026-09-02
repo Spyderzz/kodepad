@@ -325,6 +325,7 @@ router.get('/', optionalAuth, async (req, res, next) => {
 router.get('/:nanoid', optionalAuth, async (req, res, next) => {
   try {
     const nanoid = req.params.nanoid as string;
+    const clerkId = getUserId(req as unknown as Record<string, unknown>);
 
     // Single query for room and member roster with users profile join
     const { data: roomWithMembers, error } = await supabase
@@ -355,6 +356,29 @@ router.get('/:nanoid', optionalAuth, async (req, res, next) => {
     };
 
     const memberList = members ?? [];
+
+    // Private and college rooms must not leak their metadata or member roster to
+    // unauthenticated callers or to non-members. This is the same access gate the
+    // WS join path and the /locks and /messages routes enforce.
+    if (room.room_type === 'private' || room.room_type === 'college') {
+      if (!clerkId) {
+        res.status(401).json({
+          success: false,
+          error: { code: 'UNAUTHORIZED', message: 'Authentication required for this room' },
+        });
+        return;
+      }
+
+      const dbUserId = await resolveDbUserId(clerkId);
+      const isMember = dbUserId !== null && memberList.some((m) => (m.user_id as string) === dbUserId);
+      if (!isMember) {
+        res.status(403).json({
+          success: false,
+          error: { code: 'FORBIDDEN', message: 'You must join this room before viewing its details' },
+        });
+        return;
+      }
+    }
 
     res.json({
       success: true,

@@ -11,7 +11,7 @@ import { logger } from '../lib/logger.js';
 
 export const resend = new Resend(config.resend.api_key);
 
-const FROM_EMAIL = process.env.RESEND_FROM_EMAIL ?? 'noreply@kodepad.dev';
+const FROM_EMAIL = config.resend.from_email ?? 'kodepad@ar07xd.com';
 const OTP_TTL_MINUTES = 10;
 
 /**

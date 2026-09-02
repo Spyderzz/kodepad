@@ -16,7 +16,6 @@
 import { Router, type Request } from 'express';
 import { requireAuth, optionalAuth } from '../middleware/auth.js';
 import { supabase } from '../services/supabase.js';
-import { logger } from '../lib/logger.js';
 import * as profilesService from '../services/profiles.js';
 import type { CpPlatform, PortfolioItemType } from '@kodepad/shared';
 

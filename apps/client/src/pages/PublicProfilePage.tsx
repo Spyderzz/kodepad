@@ -8,16 +8,6 @@ function formatDate(dateStr: string): string {
   return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
-function getActivityLabel(key: string): string {
-  switch (key) {
-    case 'room_create': return 'Rooms created';
-    case 'contribution_approved': return 'Contributions approved';
-    case 'execution_run': return 'Code runs';
-    case 'room_join': return 'Rooms joined';
-    default: return key;
-  }
-}
-
 export default function PublicProfilePage() {
   const { slug } = useParams<{ slug: string }>();
   const [profile, setProfile] = useState<PublicProfile | null>(null);

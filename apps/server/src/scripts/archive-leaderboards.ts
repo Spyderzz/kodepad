@@ -12,7 +12,6 @@
  */
 
 import { runWeeklyLeaderboardArchival } from '../services/collegeCommunity.js';
-import { config } from '../lib/config.js';
 import { logger } from '../lib/logger.js';
 
 async function main() {

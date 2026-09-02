@@ -117,6 +117,7 @@ export const config: ServerConfig = {
 
   resend: {
     api_key: required('RESEND_API_KEY'),
+    from_email: optional('RESEND_FROM_EMAIL', 'kodepad@ar07xd.com'),
   },
 
   github: {
@@ -131,6 +132,15 @@ export const config: ServerConfig = {
     pro_model: optional('GEMINI_PRO_MODEL', 'gemini-2.0-pro'),
     rate_limit_per_min: optionalInt('GEMINI_RATE_LIMIT', 30),
   },
+
+  openrouter: {
+    api_key: optional('OPENROUTER_API_KEY', ''),
+    assist_model: optional('OPENROUTER_ASSIST_MODEL', 'nvidia/llama-3.1-nemotron-70b-instruct:free'),
+    complete_model: optional('OPENROUTER_COMPLETE_MODEL', 'meta-llama/llama-3.3-70b-instruct:free'),
+    rate_limit_per_min: optionalInt('OPENROUTER_RATE_LIMIT', 30),
+  },
+
+  ai_keys_master_key: optional('AI_KEYS_MASTER_KEY', '0000000000000000000000000000000000000000000000000000000000000000'),
 
   admin: {
     clerk_ids: optional('ADMIN_CLERK_IDS', '').split(',').map((s) => s.trim()).filter(Boolean),

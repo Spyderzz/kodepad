@@ -1,7 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { useAuth } from '@clerk/clerk-react';
-import { apiGet, apiPost, apiPatch, apiDelete } from '../services/api';
+import { apiGet, apiPost, apiDelete } from '../services/api';
 import { useChallengeYjs } from '../hooks/useChallengeYjs';
 import MonacoEditor from '../components/editor/MonacoEditor';
 import { SUPPORTED_LANGUAGES } from '@kodepad/shared';
@@ -33,12 +32,6 @@ interface RoomMeta {
   language: string;
 }
 
-interface CandidateTab {
-  userId: string;
-  username: string;
-  docYjs: ReturnType<typeof useChallengeYjs>;
-}
-
 function formatTime(ms: number): string {
   const s = Math.floor(ms / 1000);
   const m = Math.floor(s / 60);
@@ -47,7 +40,6 @@ function formatTime(ms: number): string {
 
 export default function ChallengeInterviewerView() {
   const { nanoid } = useParams<{ nanoid: string }>();
-  const { isSignedIn, isLoaded } = useAuth();
 
   const [room, setRoom] = useState<RoomMeta | null>(null);
   const [questions, setQuestions] = useState<ChallengeQuestion[]>([]);
@@ -146,7 +138,9 @@ export default function ChallengeInterviewerView() {
     try {
       const res = await apiGet<ChallengeResult[]>(`/rooms/${nanoid}/challenge/results`);
       setResults(res);
-    } catch {}
+    } catch {
+      // Results not ready yet
+    }
   }, [nanoid]);
 
   useEffect(() => {

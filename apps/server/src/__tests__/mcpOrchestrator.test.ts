@@ -333,6 +333,8 @@ describe('mcpOrchestrator — budget', () => {
       res,
     }, mockGenerate);
 
+    expect(result.text).toBe('Final answer');
+
     // Should have completed with budget exhausted
     const framePayloads = frames(writes);
     const contextFrame = framePayloads.find((f) => f.context) as Record<string, unknown> | undefined;

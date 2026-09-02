@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
+import { apiGet } from '../services/api';
 
 interface InviteData {
   room_id: string;
@@ -87,27 +88,21 @@ export default function InvitePage() {
 
   async function fetchInvite(code: string) {
     try {
-      const res = await fetch(`/api/v1/rooms/invites/${encodeURIComponent(code)}`);
-      const body = await res.json();
+      const body = await apiGet<InviteData>(`/rooms/invites/${encodeURIComponent(code)}`, { requireAuth: false });
+      setState({ status: 'success', data: body });
 
-      if (!body.success) {
-        const errorCode = body.error?.code;
-        if (errorCode === 'INVITE_REVOKED') setState({ status: 'revoked' });
-        else if (errorCode === 'INVITE_EXPIRED') setState({ status: 'expired' });
-        else if (errorCode === 'INVITE_EXHAUSTED') setState({ status: 'exhausted' });
-        else setState({ status: 'not_found' });
-        return;
-      }
-
-      setState({ status: 'success', data: body.data });
-
-      if (body.data?.room_nanoid) {
+      if (body?.room_nanoid) {
         redirectTimer.current = setTimeout(() => {
-          navigate(`/room/${body.data.room_nanoid}`);
+          navigate(`/room/${body.room_nanoid}`);
         }, 2000);
       }
-    } catch {
-      setState({ status: 'error', message: 'Could not connect to server' });
+    } catch (err: unknown) {
+      const errorCode = (err as { code?: string })?.code;
+      if (errorCode === 'INVITE_REVOKED') setState({ status: 'revoked' });
+      else if (errorCode === 'INVITE_EXPIRED') setState({ status: 'expired' });
+      else if (errorCode === 'INVITE_EXHAUSTED') setState({ status: 'exhausted' });
+      else if (errorCode === 'INVITE_NOT_FOUND' || errorCode === 'NOT_FOUND') setState({ status: 'not_found' });
+      else setState({ status: 'error', message: 'Could not connect to server' });
     }
   }
 

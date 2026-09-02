@@ -23,8 +23,6 @@ import { isBlocked } from '../../../services/github.js';
 const MAX_TREE_ENTRIES = 300;
 /** 64 KB — anything larger is truncated with an explicit marker. */
 const MAX_FILE_CHARS = 64_000;
-/** 8 KB per execution-output stream in Redis. */
-const MAX_EXEC_OUTPUT = 8_000;
 
 export interface RoomTreeEntry {
   path: string;

@@ -13,9 +13,8 @@
  * POST   /api/v1/rooms/:nanoid/challenge/join              — Join as candidate
  */
 import { Router, type Request, type Response, type NextFunction } from 'express';
-import { requireAuth, optionalAuth } from '../middleware/auth.js';
+import { requireAuth } from '../middleware/auth.js';
 import { supabase } from '../services/supabase.js';
-import { logger } from '../lib/logger.js';
 import * as challengeService from '../services/challenge.js';
 
 const router = Router();

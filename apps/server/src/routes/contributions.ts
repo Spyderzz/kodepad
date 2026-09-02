@@ -247,7 +247,7 @@ router.post('/:nanoid/contributions/:id/merge', requireAuth, async (req, res, ne
     const nanoid = req.params.nanoid as string;
     const requestId = req.params.id as string;
 
-    const { room, dbUserId } = await verifyOwnership(nanoid, clerkId);
+    const { room } = await verifyOwnership(nanoid, clerkId);
     const request = await contribService.mergeRequest(requestId, nanoid);
 
     // Auto-promotion check
@@ -274,10 +274,36 @@ router.get('/:nanoid/contributions/:id/diff', requireAuth, async (req, res, next
     const nanoid = req.params.nanoid as string;
     const requestId = req.params.id as string;
 
-    // Verify the user is either the owner or the contributor
     const clerkId = getUserId(req as unknown as Record<string, unknown>);
     if (!clerkId) {
       res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Authentication required' } });
+      return;
+    }
+
+    const dbUserId = await resolveDbUserId(clerkId);
+    if (!dbUserId) {
+      res.status(404).json({ success: false, error: { code: 'USER_NOT_FOUND', message: 'User not found' } });
+      return;
+    }
+
+    // Verify the caller is either the room owner or the contribution requester.
+    // The contribution request is fetched first so both paths share one query.
+    const { data: request } = await supabase
+      .from('contribution_requests')
+      .select('room_id, requester_id, rooms!inner(nanoid, owner_id)')
+      .eq('id', requestId)
+      .eq('rooms.nanoid', nanoid)
+      .maybeSingle();
+
+    if (!request) {
+      res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Contribution request not found' } });
+      return;
+    }
+
+    const isOwner = (request.rooms as unknown as Array<{ owner_id: string }>)[0]?.owner_id === dbUserId;
+    const isRequester = request.requester_id === dbUserId;
+    if (!isOwner && !isRequester) {
+      res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Only the room owner or the contributor can view this diff' } });
       return;
     }
 

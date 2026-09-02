@@ -22,8 +22,6 @@ import {
 } from '@modelcontextprotocol/sdk/client/stdio.js';
 import type { StdioServerParameters } from '@modelcontextprotocol/sdk/client/stdio.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
-import { config } from '../../../lib/config.js';
-import { logger } from '../../../lib/logger.js';
 
 /**
  * Environment variables that may be forwarded to the subprocess.

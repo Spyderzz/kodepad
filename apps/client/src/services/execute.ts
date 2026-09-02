@@ -5,7 +5,6 @@
 import { apiPost, apiGet } from './api.ts';
 import type { SupportedLanguage, ExecutionResult } from '@kodepad/shared';
 
-const POLL_INTERVAL = 1000;   // 1 second between polls
 const MAX_POLL_TIME = 30_000;  // 30 seconds max
 
 /** Statuses Judge0 reports for a submission that has not finished yet. */
@@ -45,6 +44,7 @@ export async function getResult(token: string): Promise<ExecutionResult | null> 
  *
  * The submit response usually carries the result already; polling is the fallback
  * for a server that answered with a token before the sandbox finished.
+ * Employs adaptive polling (100ms -> 1000ms) to minimize wait on fast runs.
  */
 export async function executeCode(
   language: SupportedLanguage,
@@ -58,16 +58,17 @@ export async function executeCode(
   }
 
   const { token } = submitted;
-  const maxAttempts = Math.floor(MAX_POLL_TIME / POLL_INTERVAL);
-  let attempts = 0;
+  let pollInterval = 100; // start fast
+  const maxInterval = 1000;
+  const startTime = Date.now();
 
-  while (attempts < maxAttempts) {
-    await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL));
+  while (Date.now() - startTime < MAX_POLL_TIME) {
+    await new Promise((resolve) => setTimeout(resolve, pollInterval));
     const result = await getResult(token);
     if (result !== null) {
       return result;
     }
-    attempts++;
+    pollInterval = Math.min(Math.round(pollInterval * 1.5), maxInterval);
   }
 
   return {

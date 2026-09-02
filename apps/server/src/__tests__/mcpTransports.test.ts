@@ -29,7 +29,6 @@ vi.mock('../lib/config.js', () => ({
     },
   },
 }));
-import { getDefaultEnvironment } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { createGithubStdioTransport, createStdioTransport } from '../services/mcp/transports/stdio.js';
 import { redactUrl, createContext7HttpTransport, createHttpTransport } from '../services/mcp/transports/http.js';
 

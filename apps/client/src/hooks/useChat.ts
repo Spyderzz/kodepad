@@ -78,7 +78,7 @@ export function useChat({ nanoid }: UseChatOptions): UseChatReturn {
       // Build WebSocket URL
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const host = window.location.hostname;
-      const port = import.meta.env.DEV ? '3001' : window.location.port;
+      const port = import.meta.env.DEV ? '3001' : (window.location.port ? window.location.port : '');
       let wsUrl = `${protocol}//${host}${port ? `:${port}` : ''}/ws/chat/${nanoid}`;
 
       // Add auth token if signed in

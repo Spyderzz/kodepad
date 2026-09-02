@@ -51,7 +51,7 @@ export default function ShowcasePage() {
   const isOwner = isPreviewUnpublished(showcase, isEditMode);
 
   // Use recording hook for segment loading
-  const { segments, meta, replayRange } = useRecording(showcase?.room_nanoid ?? '');
+  const { meta, replayRange } = useRecording(showcase?.room_nanoid ?? '');
 
   // ── Load showcase ───────────────────────────────────────────
   useEffect(() => {
@@ -83,7 +83,9 @@ export default function ShowcasePage() {
           setPlaybackDoc(doc);
         }
       })
-      .catch(console.error);
+      .catch(() => {
+        // Replay range load failed
+      });
   }, [replayRange]);
 
   // ── Scrub / jump: move the playhead and rebuild immediately ─

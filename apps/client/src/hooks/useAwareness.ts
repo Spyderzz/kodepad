@@ -6,7 +6,7 @@
  */
 import { useEffect, useState, useCallback } from 'react';
 import type { WebsocketProvider } from 'y-websocket';
-import type { AwarenessUser, AwarenessState } from '@kodepad/shared';
+import type { AwarenessUser } from '@kodepad/shared';
 
 export interface RemoteUser extends AwarenessUser {
   id: number; // Yjs awareness client ID

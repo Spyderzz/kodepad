@@ -341,13 +341,9 @@ async function handleReaction(
   if (!messageId || !emoji || !userId) return;
   if (!QUICK_REACTIONS.includes(emoji)) return;
 
-  // Rate-limit reaction events per user
-  const now = Date.now();
-  const timestamps = reactionRateLimits.get(userId) ?? [];
-  const recent = timestamps.filter((t) => now - t < 1000);
-  if (recent.length >= REACTION_RATE_LIMIT) return; // Silently drop excess
-  recent.push(now);
-  reactionRateLimits.set(userId, recent);
+  if (isRateLimited(reactionRateLimits, userId, REACTION_RATE_LIMIT)) {
+    return; // Silently drop excess reactions
+  }
 
   const added = await saveReaction(messageId, userId, emoji);
 

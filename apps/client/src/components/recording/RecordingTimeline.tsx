@@ -11,7 +11,6 @@ function RecordingTimelineImpl({ roomNanoid, onTimeChange }: RecordingTimelinePr
     segments,
     meta,
     loading,
-    playbackDoc: _playbackDoc,
     isPlaying,
     playbackSpeed,
     error,

@@ -20,29 +20,39 @@ const yDocsMap = yDocs as Map<string, WSSharedDoc | Y.Doc>;
 // Mitigates CRDT flooding / DoS from a single connection.
 // 150 messages per 10 seconds is generous for real typing (a keystroke fires
 // 1-2 updates) while throttling an attacker to ~15 msg/s.
+// Optimized with rolling counter buckets to eliminate per-keystroke array allocations.
 
 const YJS_MSG_LIMIT = 150;
 const YJS_MSG_WINDOW_MS = 10_000;
-const yjsRateLimits = new Map<WebSocket, number[]>();
+
+interface RateLimitBucket {
+  count: number;
+  resetAt: number;
+}
+
+const yjsRateLimits = new Map<WebSocket, RateLimitBucket>();
 
 function isYjsRateLimited(ws: WebSocket): boolean {
   const now = Date.now();
-  const timestamps = (yjsRateLimits.get(ws) ?? []).filter(
-    (t) => now - t < YJS_MSG_WINDOW_MS,
-  );
-  if (timestamps.length >= YJS_MSG_LIMIT) return true;
-  timestamps.push(now);
-  yjsRateLimits.set(ws, timestamps);
-  return false;
+  let bucket = yjsRateLimits.get(ws);
+
+  if (!bucket || now >= bucket.resetAt) {
+    bucket = { count: 1, resetAt: now + YJS_MSG_WINDOW_MS };
+    yjsRateLimits.set(ws, bucket);
+    return false;
+  }
+
+  bucket.count++;
+  return bucket.count > YJS_MSG_LIMIT;
 }
 
-// Periodic cleanup of stale entries
+// Periodic cleanup of stale rate limiter entries
 setInterval(() => {
   const now = Date.now();
-  for (const [ws, timestamps] of yjsRateLimits) {
-    const fresh = timestamps.filter((t) => now - t < YJS_MSG_WINDOW_MS);
-    if (fresh.length === 0) yjsRateLimits.delete(ws);
-    else yjsRateLimits.set(ws, fresh);
+  for (const [ws, bucket] of yjsRateLimits) {
+    if (now >= bucket.resetAt) {
+      yjsRateLimits.delete(ws);
+    }
   }
 }, YJS_MSG_WINDOW_MS).unref();
 
@@ -497,6 +507,7 @@ export function handleYjsConnection(
     wsUsers.set(ws, { roomNanoid, userId: user.dbUserId });
     ws.on('close', () => {
       wsUsers.delete(ws);
+      yjsRateLimits.delete(ws);
     });
 
     const conn = ws as unknown as Parameters<typeof setupWSConnection>[0];

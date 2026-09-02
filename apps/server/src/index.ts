@@ -96,8 +96,12 @@ app.use((req, _res, next) => {
 });
 
 // ─── Clerk JWT Authentication ────────────────────────────────
+// Strict mode: a presented-but-invalid bearer token is rejected with 401 rather
+// than silently downgraded to anonymous. A request with no token still continues
+// so public/optional-auth routes work; those are gated by `requireAuth`/`optionalAuth`.
+// This closes the fail-open gap where a tampered token could be treated as "no user".
 
-app.use('/api/v1', clerkAuth);
+app.use('/api/v1', (req, res, next) => clerkAuth(req, res, next, { authenticate: true }));
 
 // ─── Global Rate Limit ───────────────────────────────────────
 // Mounted after clerkAuth so signed-in callers are keyed by user id rather than

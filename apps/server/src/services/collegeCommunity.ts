@@ -41,17 +41,6 @@ function leaderboardKey(collegeId: string, date: Date = new Date()): string {
 }
 
 /**
- * Parse "YYYY-WW" week string back to a Date (Monday of that week).
- */
-function weekStart(weekStr: string): Date {
-  const [year, week] = weekStr.split('-').map(Number);
-  const jan4 = new Date(Date.UTC(year, 0, 4));
-  const jan4Day = jan4.getUTCDay() || 7;
-  const daysFromJan4 = (week - 1) * 7 - jan4Day + 1;
-  return new Date(Date.UTC(year, 0, 4 + daysFromJan4));
-}
-
-/**
  * Get the current week string in YYYY-WW format.
  */
 export function currentWeek(date: Date = new Date()): string {
@@ -164,6 +153,8 @@ async function fetchProfiles(userIds: string[]): Promise<Map<string, ProfileRow>
   return out;
 }
 
+const LEADERBOARD_CACHE_TTL = 15; // 15 seconds TTL for fast cached responses
+
 /**
  * Get the weekly leaderboard for a college.
  *
@@ -178,6 +169,14 @@ export async function getLeaderboard(
   limit: number = 50,
 ): Promise<CollegeLeaderboardEntry[]> {
   const key = weekStr ? `college:leaderboard:${collegeId}:${weekStr}` : leaderboardKey(collegeId);
+  const cacheKey = `cache:${key}:${limit}`;
+
+  try {
+    const cached = await redis.get(cacheKey);
+    if (cached) return JSON.parse(cached);
+  } catch {
+    // Cache miss fallback
+  }
 
   try {
     // Get top N users with scores
@@ -199,7 +198,7 @@ export async function getLeaderboard(
       fetchProfiles(userIds),
     ]);
 
-    return ranked.map((entry, rank) => {
+    const leaderboard = ranked.map((entry, rank) => {
       const profile = profiles.get(entry.userId);
       return {
         rank: rank + 1,
@@ -211,6 +210,14 @@ export async function getLeaderboard(
         breakdown: readBreakdown(breakdowns.get(entry.userId)),
       };
     });
+
+    try {
+      await redis.setex(cacheKey, LEADERBOARD_CACHE_TTL, JSON.stringify(leaderboard));
+    } catch {
+      // Ignore cache write error
+    }
+
+    return leaderboard;
   } catch (err) {
     logger.error('Failed to get leaderboard', {
       error: (err as Error).message,
