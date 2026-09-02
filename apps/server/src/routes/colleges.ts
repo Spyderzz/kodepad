@@ -45,15 +45,30 @@ const registerLimit = rateLimit({
  */
 router.post('/verify/request', requireAuth, otpRequestLimit, async (req, res, next) => {
   try {
+    const reqAny = req as unknown as Record<string, unknown>;
+    const clerkId = (reqAny.user as { sub?: string })?.sub;
+    const callerEmail = (reqAny.user as { email?: string })?.email ?? '';
+
     const { email } = req.body ?? {};
     if (!email || typeof email !== 'string') {
       res.status(400).json({ success: false, error: { code: 'VALIDATION', message: 'Email is required' } });
       return;
     }
 
+    // The OTP must be sent to — and confirmed against — the caller's own
+    // Clerk-verified email. A caller is only authenticated, never anonymous, but
+    // Clerk does not guarantee an email is present, so refuse when it is missing.
+    if (!callerEmail) {
+      res.status(400).json({ success: false, error: { code: 'NO_EMAIL', message: 'Your account has no verified email address' } });
+      return;
+    }
+
+    if (email.toLowerCase().trim() !== callerEmail.toLowerCase()) {
+      res.status(403).json({ success: false, error: { code: 'EMAIL_MISMATCH', message: 'You can only verify your own email address' } });
+      return;
+    }
+
     // Per-user rate limit (5 OTP requests / hour) — prevents OTP email spraying
-    const reqAny = req as unknown as Record<string, unknown>;
-    const clerkId = (reqAny.user as { sub?: string })?.sub;
     if (clerkId) {
       const allowed = await collegeService.checkUserOtpLimit(clerkId);
       if (!allowed) {
@@ -88,14 +103,25 @@ router.post('/verify/request', requireAuth, otpRequestLimit, async (req, res, ne
  */
 router.post('/verify/confirm', requireAuth, otpConfirmLimit, async (req, res, next) => {
   try {
+    const reqAny = req as unknown as Record<string, unknown>;
+    const userClaims = reqAny.user as { sub?: string; email?: string };
+    const callerEmail = userClaims?.email ?? '';
+
     const { email, code } = req.body ?? {};
     if (!email || !code) {
       res.status(400).json({ success: false, error: { code: 'VALIDATION', message: 'Email and code are required' } });
       return;
     }
 
-    const reqAny = req as unknown as Record<string, unknown>;
-    const userId = (reqAny.user as { sub?: string })?.sub;
+    // The code being confirmed must belong to the caller's own Clerk-verified
+    // email. Without this, any signed-in caller could confirm an OTP sent to a
+    // mailbox they do not control and claim verification at that college.
+    if (!callerEmail || email.toLowerCase().trim() !== callerEmail.toLowerCase()) {
+      res.status(403).json({ success: false, error: { code: 'EMAIL_MISMATCH', message: 'You can only confirm verification for your own email address' } });
+      return;
+    }
+
+    const userId = userClaims?.sub;
 
     // Resolve DB user ID
     const { data: user } = await supabase
@@ -113,6 +139,7 @@ router.post('/verify/confirm', requireAuth, otpConfirmLimit, async (req, res, ne
       email.toLowerCase().trim(),
       code.trim(),
       user.id,
+      callerEmail,
     );
 
     if (!result.success) {

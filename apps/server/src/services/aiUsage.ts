@@ -6,7 +6,7 @@
  */
 import { supabase } from './supabase.js';
 import { logger } from '../lib/logger.js';
-import type { AiFeature, AiSessionReport, McpToolInvocation } from '@kodepad/shared';
+import type { AiFeature, AiSessionReport } from '@kodepad/shared';
 
 // ─── Logging ─────────────────────────────────────────────────────────
 

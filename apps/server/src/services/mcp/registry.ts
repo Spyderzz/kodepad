@@ -14,14 +14,13 @@
  */
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import type { FunctionDeclaration } from '@google/genai';
 import type { RoomMcpOverride, McpRegistryStatus } from '@kodepad/shared';
 import { config } from '../../lib/config.js';
 import { logger } from '../../lib/logger.js';
 import { stripInjectedParams, toGeminiSchema } from './schema.js';
 import { createHttpTransport } from './transports/http.js';
-import { mcpManager, type McpToolDefinition } from './mcpManager.js';
+import type { McpToolDefinition } from './mcpManager.js';
 import { supabase } from '../supabase.js';
 
 /** Gemini caps function names at 64 characters. */
@@ -65,7 +64,7 @@ function isHostnameAllowed(url: string): boolean {
  * would start with a digit is prefixed rather than dropped.
  */
 function sanitize(name: string): string {
-  const cleaned = name.replace(/[^a-zA-Z0-9_.\-]/g, '_');
+  const cleaned = name.replace(/[^a-zA-Z0-9_.-]/g, '_');
   return /^[a-zA-Z_]/.test(cleaned) ? cleaned : `t_${cleaned}`;
 }
 
@@ -182,7 +181,7 @@ export class RoomMcpRegistry {
       const toolPart = sanitize(tool.name);
       const budget = MAX_FUNCTION_NAME - serverPart.length - QUALIFIER.length;
 
-      let qualifiedName =
+      const qualifiedName =
         budget >= toolPart.length
           ? `${serverPart}${QUALIFIER}${toolPart}`
           : `${serverPart}${QUALIFIER}${toolPart.slice(0, Math.max(1, budget))}`;
@@ -306,7 +305,7 @@ export class RoomMcpRegistry {
     }
 
     // Find the tool across all servers
-    for (const [serverName, state] of serverMap) {
+    for (const [, state] of serverMap) {
       const tool = state.tools.find((t) => t.qualifiedName === qualifiedName);
       if (!tool) continue;
 

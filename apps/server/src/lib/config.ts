@@ -110,13 +110,20 @@ export const config: ServerConfig = {
   },
 
   groq: {
-    api_key: required('GROQ_API_KEY'),
+    // Optional: the Groq client is only used for ghost-text completions. When the
+    // key is absent, requests fail gracefully at call time (the AI route already
+    // catches and returns an empty completion) rather than blocking server start.
+    api_key: optional('GROQ_API_KEY', ''),
     model: optional('GROQ_MODEL', 'llama3-70b-8192'),
     rate_limit_per_min: optionalInt('GROQ_RATE_LIMIT', 20),
   },
 
   resend: {
-    api_key: required('RESEND_API_KEY'),
+    // Optional: Resend is only used for college verification emails. Absent key
+    // means OTP sends no-op (logged, returns false) — local dev shouldn't require
+    // a Resend account just to boot the server.
+    api_key: optional('RESEND_API_KEY', ''),
+    from_email: optional('RESEND_FROM_EMAIL', 'kodepad@ar07xd.com'),
   },
 
   github: {
@@ -131,6 +138,15 @@ export const config: ServerConfig = {
     pro_model: optional('GEMINI_PRO_MODEL', 'gemini-2.0-pro'),
     rate_limit_per_min: optionalInt('GEMINI_RATE_LIMIT', 30),
   },
+
+  openrouter: {
+    api_key: optional('OPENROUTER_API_KEY', ''),
+    assist_model: optional('OPENROUTER_ASSIST_MODEL', 'nvidia/llama-3.1-nemotron-70b-instruct:free'),
+    complete_model: optional('OPENROUTER_COMPLETE_MODEL', 'meta-llama/llama-3.3-70b-instruct:free'),
+    rate_limit_per_min: optionalInt('OPENROUTER_RATE_LIMIT', 30),
+  },
+
+  ai_keys_master_key: optional('AI_KEYS_MASTER_KEY', '0000000000000000000000000000000000000000000000000000000000000000'),
 
   admin: {
     clerk_ids: optional('ADMIN_CLERK_IDS', '').split(',').map((s) => s.trim()).filter(Boolean),
@@ -201,8 +217,14 @@ export function validateConfig(): string[] {
     if (!config.github.token) {
       warnings.push('GITHUB_TOKEN is not set — GitHub import will be rate-limited heavily.');
     }
-    // BUG-037 fix: RESEND_API_KEY is required() so the warning was dead code.
-    // If it were missing, required() would have already thrown.
+    // BUG-037 fix: RESEND_API_KEY is optional() so the warning is now active —
+    // surface it when the key is genuinely missing in production.
+    if (!config.resend.api_key) {
+      warnings.push('RESEND_API_KEY is not set — college verification emails will fail to send.');
+    }
+    if (!config.groq.api_key) {
+      warnings.push('GROQ_API_KEY is not set — AI ghost-text completions will be unavailable.');
+    }
     if (!config.gemini.api_key) {
       warnings.push('GEMINI_API_KEY is not set — AI features will be unavailable.');
     }
@@ -223,6 +245,11 @@ export function validateConfig(): string[] {
     }
     if (!config.newrelic.license_key) {
       warnings.push('NEW_RELIC_LICENSE_KEY is not set — the New Relic APM agent will idle and infrastructure/APM monitoring will be disabled.');
+    }
+    // The all-zeros key is the development default. In production it provides zero
+    // encryption for any BYO API keys stored, so it must never be used live.
+    if (config.ai_keys_master_key === '0000000000000000000000000000000000000000000000000000000000000000') {
+      warnings.push('AI_KEYS_MASTER_KEY is set to the insecure development default — BYO API keys are stored unencrypted. Set a random 64-char hex key in production.');
     }
     // A direct or session-mode URI here would defeat the point: one server
     // connection is held per pooled client and the pool stops being a pool.

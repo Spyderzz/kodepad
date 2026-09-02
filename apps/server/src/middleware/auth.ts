@@ -20,10 +20,23 @@ export interface AuthRequest extends Request {
  * Extracts Bearer token from Authorization header, verifies with Clerk,
  * and attaches `req.user` with `{ sub, email }` claims.
  *
- * Fails silently on missing/invalid tokens — request continues as anonymous.
- * Use `requireAuth` on routes that need authentication.
+ * Modes:
+ *  - `authenticate: false` (default): fails silently on missing OR invalid
+ *    tokens — the request continues as anonymous. Routes that need a user still
+ *    apply `requireAuth`. A forged/malformed token is treated as "no token" so a
+ *    caller gains nothing, but the route layer remains the authority.
+ *  - `authenticate: true`: rejects an *invalid* bearer token with 401 while
+ *    still passing through a request with no token at all. This closes the
+ *    fail-open gap where a tampered token silently downgrades to anonymous on a
+ *    route that expected a verified caller — the route's `requireAuth` would
+ *    then accept the bogus identity's claims if any leaked through.
  */
-export async function clerkAuth(req: Request, _res: Response, next: NextFunction): Promise<void> {
+export async function clerkAuth(
+  req: Request,
+  _res: Response,
+  next: NextFunction,
+  options: { authenticate?: boolean } = {},
+): Promise<void> {
   try {
     const authHeader = req.headers.authorization;
     if (!authHeader?.startsWith('Bearer ')) {
@@ -39,8 +52,27 @@ export async function clerkAuth(req: Request, _res: Response, next: NextFunction
         sub: payload.sub,
         email: payload.email ?? '',
       };
+      next();
+      return;
     }
-  } catch {
+
+    // Token present but verification failed.
+    if (options.authenticate) {
+      // Distinguish "no token" from "bad token": only 401 when one was supplied.
+      throw new AppError(401, 'INVALID_TOKEN', 'Invalid or expired authentication token');
+    }
+  } catch (err) {
+    // A thrown AppError (from the authenticate branch) is a real rejection;
+    // anything else is an unexpected verification error — fail closed if we were
+    // asked to authenticate, otherwise fall through as anonymous.
+    if (options.authenticate && err instanceof AppError) {
+      next(err);
+      return;
+    }
+    if (options.authenticate) {
+      next(new AppError(401, 'INVALID_TOKEN', 'Invalid or expired authentication token'));
+      return;
+    }
     // Silently fail — request continues as anonymous
   }
 
@@ -57,7 +89,8 @@ export function requireAuth(req: Request, _res: Response, next: NextFunction): v
     | undefined;
 
   if (!user?.sub) {
-    throw new AppError(401, 'UNAUTHORIZED', 'Authentication required');
+    next(new AppError(401, 'UNAUTHORIZED', 'Authentication required'));
+    return;
   }
 
   next();
@@ -83,15 +116,18 @@ export function requireAdmin(req: Request, _res: Response, next: NextFunction): 
     | undefined;
 
   if (!user?.sub) {
-    throw new AppError(401, 'UNAUTHORIZED', 'Authentication required');
+    next(new AppError(401, 'UNAUTHORIZED', 'Authentication required'));
+    return;
   }
 
   if (config.admin.clerk_ids.length === 0) {
-    throw new AppError(403, 'FORBIDDEN', 'No admin users configured');
+    next(new AppError(403, 'FORBIDDEN', 'No admin users configured'));
+    return;
   }
 
   if (!config.admin.clerk_ids.includes(user.sub)) {
-    throw new AppError(403, 'FORBIDDEN', 'Admin access required');
+    next(new AppError(403, 'FORBIDDEN', 'Admin access required'));
+    return;
   }
 
   next();

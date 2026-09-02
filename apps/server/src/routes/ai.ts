@@ -14,10 +14,9 @@
 import { randomUUID } from 'node:crypto';
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import { requireAuth } from '../middleware/auth.js';
-import { rateLimit } from '../middleware/rateLimit.js';
+import { aiRateLimit } from '../middleware/aiRateLimit.js';
 import { config } from '../lib/config.js';
 import { getCompletion, streamCompletion } from '../services/groq.js';
-import { explainCode, suggestFix, generateTests, generateFromComment } from '../services/gemini.js';
 import type { AIStreamResult } from '../services/gemini.js';
 import { supabase } from '../services/supabase.js';
 import { logAiUsage, markAiUsageAccepted } from '../services/aiUsage.js';
@@ -26,36 +25,58 @@ import { mcpManager } from '../services/mcp/mcpManager.js';
 import { runAgenticLoop } from '../services/mcp/mcpOrchestrator.js';
 import type { AgenticResult } from '../services/mcp/mcpOrchestrator.js';
 import type { GeminiGenerateFunction } from '../services/mcp/mcpOrchestrator.js';
+import { resolveAiContext, executeStreamWithFallback, listUserKeys, saveUserKey, deleteUserKey, type ResolvedAiContext } from '../services/aiRouter.js';
+import type { ProviderGenerateParams, ProviderStreamChunk } from '../services/providers/index.js';
+import type { UserAiKeyDto, SaveAiKeyRequest, ByoProvider, AiFeature } from '@kodepad/shared';
 
 const router = Router();
 
 // ─── Helpers ─────────────────────────────────────────────────────────
 
 /**
- * Create a Gemini generate function wrapper for the orchestrator.
- * This wraps client.models.generateContentStream to match the expected signature.
+ * Create a generate function wrapper for the orchestrator that dispatches
+ * to the resolved AI provider (Gemini, OpenRouter, OpenAI, Anthropic).
  */
-function createGenerateFunction(): GeminiGenerateFunction {
+function createGenerateFunction(resolvedCtx: ResolvedAiContext): GeminiGenerateFunction {
   return async (params) => {
-    const { getClient } = await import('../services/gemini.js');
-    const client = getClient();
-    const stream = await client.models.generateContentStream({
-      model: params.model,
-      contents: params.contents as string,
-      config: {
-        systemInstruction: params.config.systemInstruction,
-        maxOutputTokens: params.config.maxOutputTokens,
-        temperature: params.config.temperature,
-        ...(params.config.tools ? { tools: params.config.tools } : {}),
-      },
-    });
-    // Cast to the expected async iterable type - the SDK returns AsyncGenerator
-    // which is compatible with AsyncIterable
-    return stream as unknown as AsyncIterable<{
+    // Convert Gemini function declarations to normalized tool declarations
+    const tools = params.config.tools
+      ?.flatMap((t) =>
+        t.functionDeclarations
+          .filter((fd) => Boolean(fd.name))
+          .map((fd) => ({
+            name: fd.name as string,
+            description: fd.description,
+            parameters: fd.parameters as Record<string, unknown>,
+          }))
+      );
+
+    const generateParams: ProviderGenerateParams = {
+      model: params.model || resolvedCtx.model,
+      prompt: typeof params.contents === 'string' ? params.contents : JSON.stringify(params.contents),
+      systemInstruction: params.config.systemInstruction,
+      temperature: params.config.temperature,
+      maxOutputTokens: params.config.maxOutputTokens,
+      tools: tools && tools.length > 0 ? tools : undefined,
+    };
+
+    const stream = resolvedCtx.client.generateStream(generateParams);
+
+    async function* adaptStream(): AsyncIterable<{
       text?: string;
       functionCalls?: Array<{ name?: string; args?: Record<string, unknown> }>;
       usageMetadata?: { totalTokenCount?: number };
-    }>;
+    }> {
+      for await (const chunk of stream) {
+        yield {
+          text: chunk.text,
+          functionCalls: chunk.functionCalls,
+          usageMetadata: chunk.usageMetadata,
+        };
+      }
+    }
+
+    return adaptStream();
   };
 }
 
@@ -145,6 +166,67 @@ function recordGhostText(
   });
 }
 
+async function streamDirectAiResponse(
+  stream: AsyncIterable<ProviderStreamChunk>,
+  res: Response,
+  inputLength: number,
+): Promise<{ text: string; tokens: number }> {
+  let fullText = '';
+  let reportedTokens = 0;
+
+  for await (const chunk of stream) {
+    if (chunk.usageMetadata?.totalTokenCount) {
+      reportedTokens = chunk.usageMetadata.totalTokenCount;
+    }
+    if (chunk.text) {
+      fullText += chunk.text;
+      res.write(`data: ${JSON.stringify({ token: chunk.text, done: false })}\n\n`);
+    }
+  }
+
+  res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
+  res.end();
+
+  return {
+    text: fullText,
+    tokens: reportedTokens > 0 ? reportedTokens : Math.max(1, Math.round((inputLength + fullText.length) / 4)),
+  };
+}
+
+async function logFeatureUsage(
+  userId: string | undefined,
+  roomNanoid: string | undefined,
+  feature: AiFeature,
+  language: string,
+  usage: AIStreamResult,
+  resolvedCtx: ResolvedAiContext | null,
+  agenticResult: AgenticResult | null,
+  extraContext?: Record<string, unknown>,
+  accepted: boolean | null = null,
+): Promise<void> {
+  if (!userId || !roomNanoid) return;
+  try {
+    const dbUserId = await resolveDbUserId(userId);
+    const roomId = await resolveRoomIdFromNanoid(roomNanoid);
+    if (!dbUserId || !roomId) return;
+
+    const contextInfo: Record<string, unknown> = {
+      ...extraContext,
+      provider: resolvedCtx?.provider ?? 'unknown',
+      model: resolvedCtx?.model ?? 'unknown',
+      is_byo: resolvedCtx?.isByo ?? false,
+    };
+    if (agenticResult?.usedTools) {
+      contextInfo.mcp_tools_used = agenticResult.toolsUsed;
+      contextInfo.mcp_rounds = agenticResult.rounds;
+      contextInfo.mcp_tool_ms = agenticResult.toolMs;
+    }
+    await logAiUsage(roomId, dbUserId, feature, language, usage.tokens, accepted, contextInfo);
+  } catch (err) {
+    logger.warn('Failed to log AI feature usage', { error: (err as Error).message, feature });
+  }
+}
+
 // ─── Groq: Ghost Text ──────────────────────────────────────────
 
 /**
@@ -159,7 +241,7 @@ function recordGhostText(
 router.post(
   '/complete',
   requireAuth,
-  rateLimit({ bucket: 'ai:groq', max_requests: config.groq.rate_limit_per_min }),
+  aiRateLimit({ bucket: 'ai:groq', max_requests: config.groq.rate_limit_per_min }),
   async (req: Request, res: Response) => {
     const { contextBefore, contextAfter, language } = req.body as {
       contextBefore?: string;
@@ -187,7 +269,7 @@ router.post(
       recordGhostText(logId, userId, roomNanoid, lang, contextBefore, result);
 
       res.json({ success: true, data: { ...result, log_id: logId ?? null } });
-    } catch (err) {
+    } catch {
       res.status(502).json({
         success: false,
         error: {
@@ -209,7 +291,7 @@ router.post(
 router.post(
   '/stream',
   requireAuth,
-  rateLimit({ bucket: 'ai:groq', max_requests: config.groq.rate_limit_per_min }),
+  aiRateLimit({ bucket: 'ai:groq', max_requests: config.groq.rate_limit_per_min }),
   async (req: Request, res: Response) => {
     const { contextBefore, contextAfter, language } = req.body as {
       contextBefore?: string;
@@ -249,7 +331,7 @@ router.post(
       );
 
       recordGhostText(logId, userId, roomNanoid, lang, contextBefore, result);
-    } catch (err) {
+    } catch {
       try {
         res.write(`data: ${JSON.stringify({ error: 'Ghost text generation failed', done: true })}\n\n`);
         res.end();
@@ -273,7 +355,7 @@ router.post(
 router.post(
   '/explain',
   requireAuth,
-  rateLimit({ bucket: 'ai:gemini', max_requests: config.gemini.rate_limit_per_min }),
+  aiRateLimit({ bucket: 'ai:gemini', max_requests: config.gemini.rate_limit_per_min }),
   async (req: Request, res: Response) => {
     const { code, language } = req.body as {
       code?: string;
@@ -299,14 +381,15 @@ router.post(
     const userId = ((req as unknown as Record<string, unknown>).user as { sub?: string })?.sub;
     const roomNanoid = req.body?.room_nanoid as string | undefined;
 
-    // Declared out here because the usage log in `finally` needs it.
     let usage: AIStreamResult = { text: '', tokens: 0 };
     let agenticResult: AgenticResult | null = null;
+    let resolvedCtx: ResolvedAiContext | null = null;
 
     try {
-      // Use orchestrator if MCP is enabled and room context is available
-      if (config.mcp.enabled && mcpManager.hasTools() && roomNanoid) {
-        const systemInstruction = `You are a senior developer teaching a peer. Explain the provided code clearly and concisely.
+      const dbUserId = userId ? await resolveDbUserId(userId) : undefined;
+      resolvedCtx = await resolveAiContext(dbUserId ?? undefined, 'explain');
+
+      const systemInstruction = `You are a senior developer teaching a peer. Explain the provided code clearly and concisely.
 
 Rules:
 - Focus on what the code does, why it works that way, and any notable patterns
@@ -315,8 +398,10 @@ Rules:
 - Mention language-specific idioms when relevant
 - If the code has bugs or issues, point them out politely`;
 
-        const userPrompt = `Explain the following ${language ?? 'plaintext'} code:\n\n\`\`\`${language ?? 'plaintext'}\n${code}\n\`\`\``;
+      const userPrompt = `Explain the following ${language ?? 'plaintext'} code:\n\n\`\`\`${language ?? 'plaintext'}\n${code}\n\`\`\``;
 
+      // Use orchestrator if MCP is enabled and room context is available
+      if (config.mcp.enabled && mcpManager.hasTools() && roomNanoid) {
         agenticResult = await runAgenticLoop({
           kind: 'explain',
           systemInstruction,
@@ -326,19 +411,23 @@ Rules:
           res,
           abortSignal: undefined,
           cacheKind: 'explain',
-        }, createGenerateFunction());
+        }, createGenerateFunction(resolvedCtx));
 
         usage = { text: agenticResult.text, tokens: agenticResult.tokens };
       } else {
-        // Fall back to direct Gemini streaming (no tools)
-        usage = await explainCode(
-          { code, language: language ?? 'plaintext' },
-          res,
-          userId,
+        const stream = executeStreamWithFallback(
+          resolvedCtx,
+          {
+            model: resolvedCtx.model,
+            systemInstruction,
+            prompt: userPrompt,
+          },
+          'explain',
         );
+
+        usage = await streamDirectAiResponse(stream, res, code.length);
       }
-    } catch (err) {
-      // If response hasn't ended yet, send error
+    } catch {
       try {
         res.write(`data: ${JSON.stringify({ error: 'Explain failed', done: true })}\n\n`);
         res.end();
@@ -346,20 +435,7 @@ Rules:
         // Response may have already been closed
       }
     } finally {
-      // Log AI usage after stream completes
-      if (userId && roomNanoid) {
-        const dbUserId = await resolveDbUserId(userId);
-        const roomId = await resolveRoomIdFromNanoid(roomNanoid);
-        if (dbUserId && roomId) {
-          const contextInfo: Record<string, unknown> = { char_count: code.length };
-          if (agenticResult?.usedTools) {
-            contextInfo.mcp_tools_used = agenticResult.toolsUsed;
-            contextInfo.mcp_rounds = agenticResult.rounds;
-            contextInfo.mcp_tool_ms = agenticResult.toolMs;
-          }
-          await logAiUsage(roomId, dbUserId, 'explain', language ?? 'plaintext', usage.tokens, null, contextInfo);
-        }
-      }
+      await logFeatureUsage(userId, roomNanoid, 'explain', language ?? 'plaintext', usage, resolvedCtx, agenticResult, { char_count: code.length });
     }
   },
 );
@@ -375,7 +451,7 @@ Rules:
 router.post(
   '/fix',
   requireAuth,
-  rateLimit({ bucket: 'ai:gemini', max_requests: config.gemini.rate_limit_per_min }),
+  aiRateLimit({ bucket: 'ai:gemini', max_requests: config.gemini.rate_limit_per_min }),
   async (req: Request, res: Response) => {
     const { code, language, errorMessage } = req.body as {
       code?: string;
@@ -404,11 +480,13 @@ router.post(
 
     let usage: AIStreamResult = { text: '', tokens: 0 };
     let agenticResult: AgenticResult | null = null;
+    let resolvedCtx: ResolvedAiContext | null = null;
 
     try {
-      // Use orchestrator if MCP is enabled and room context is available
-      if (config.mcp.enabled && mcpManager.hasTools() && roomNanoid) {
-        const systemInstruction = `You are a debugging expert. Given an error message and the surrounding code, suggest a specific fix.
+      const dbUserId = userId ? await resolveDbUserId(userId) : undefined;
+      resolvedCtx = await resolveAiContext(dbUserId ?? undefined, 'fix');
+
+      const systemInstruction = `You are a debugging expert. Given an error message and the surrounding code, suggest a specific fix.
 
 Rules:
 - Identify the root cause of the error
@@ -417,11 +495,13 @@ Rules:
 - Only show the changed lines, not the entire file
 - If the error message doesn't match the code, say so`;
 
-        const errorSection = errorMessage
-          ? `\nError message:\n\`\`\`\n${errorMessage}\n\`\`\``
-          : '';
-        const userPrompt = `Suggest a fix for this ${language ?? 'plaintext'} code:${errorSection}\n\n\`\`\`${language ?? 'plaintext'}\n${code}\n\`\`\``;
+      const errorSection = errorMessage
+        ? `\nError message:\n\`\`\`\n${errorMessage}\n\`\`\``
+        : '';
+      const userPrompt = `Suggest a fix for this ${language ?? 'plaintext'} code:${errorSection}\n\n\`\`\`${language ?? 'plaintext'}\n${code}\n\`\`\``;
 
+      // Use orchestrator if MCP is enabled and room context is available
+      if (config.mcp.enabled && mcpManager.hasTools() && roomNanoid) {
         agenticResult = await runAgenticLoop({
           kind: 'fix',
           systemInstruction,
@@ -431,18 +511,23 @@ Rules:
           res,
           abortSignal: undefined,
           cacheKind: 'fix',
-        }, createGenerateFunction());
+        }, createGenerateFunction(resolvedCtx));
 
         usage = { text: agenticResult.text, tokens: agenticResult.tokens };
       } else {
-        // Fall back to direct Gemini streaming (no tools)
-        usage = await suggestFix(
-          { code, language: language ?? 'plaintext', errorMessage },
-          res,
-          userId,
+        const stream = executeStreamWithFallback(
+          resolvedCtx,
+          {
+            model: resolvedCtx.model,
+            systemInstruction,
+            prompt: userPrompt,
+          },
+          'fix',
         );
+
+        usage = await streamDirectAiResponse(stream, res, code.length);
       }
-    } catch (err) {
+    } catch {
       try {
         res.write(`data: ${JSON.stringify({ error: 'Fix suggestion failed', done: true })}\n\n`);
         res.end();
@@ -450,19 +535,7 @@ Rules:
         // Response may have already been closed
       }
     } finally {
-      if (userId && roomNanoid) {
-        const dbUserId = await resolveDbUserId(userId);
-        const roomId = await resolveRoomIdFromNanoid(roomNanoid);
-        if (dbUserId && roomId) {
-          const contextInfo: Record<string, unknown> = { char_count: code.length, error_message: errorMessage };
-          if (agenticResult?.usedTools) {
-            contextInfo.mcp_tools_used = agenticResult.toolsUsed;
-            contextInfo.mcp_rounds = agenticResult.rounds;
-            contextInfo.mcp_tool_ms = agenticResult.toolMs;
-          }
-          await logAiUsage(roomId, dbUserId, 'fix', language ?? 'plaintext', usage.tokens, null, contextInfo);
-        }
-      }
+      await logFeatureUsage(userId, roomNanoid, 'fix', language ?? 'plaintext', usage, resolvedCtx, agenticResult, { char_count: code.length, error_message: errorMessage });
     }
   },
 );
@@ -478,7 +551,7 @@ Rules:
 router.post(
   '/test',
   requireAuth,
-  rateLimit({ bucket: 'ai:gemini', max_requests: config.gemini.rate_limit_per_min }),
+  aiRateLimit({ bucket: 'ai:gemini', max_requests: config.gemini.rate_limit_per_min }),
   async (req: Request, res: Response) => {
     const { code, language } = req.body as {
       code?: string;
@@ -505,11 +578,13 @@ router.post(
     const roomNanoid = req.body?.room_nanoid as string | undefined;
     let usage: AIStreamResult = { text: '', tokens: 0 };
     let agenticResult: AgenticResult | null = null;
+    let resolvedCtx: ResolvedAiContext | null = null;
 
     try {
-      // Use orchestrator if MCP is enabled and room context is available
-      if (config.mcp.enabled && mcpManager.hasTools() && roomNanoid) {
-        const systemInstruction = `You are a testing expert. Generate comprehensive unit tests for the provided code.
+      const dbUserId = userId ? await resolveDbUserId(userId) : undefined;
+      resolvedCtx = await resolveAiContext(dbUserId ?? undefined, 'test');
+
+      const systemInstruction = `You are a testing expert. Generate comprehensive unit tests for the provided code.
 
 Rules:
 - Use the testing framework appropriate for the language (jest for JS/TS, pytest for Python, etc.)
@@ -518,8 +593,10 @@ Rules:
 - Keep tests readable and well-structured
 - Return ONLY the test code, no explanation`;
 
-        const userPrompt = `Generate unit tests for the following ${language ?? 'plaintext'} code:\n\n\`\`\`${language ?? 'plaintext'}\n${code}\n\`\`\``;
+      const userPrompt = `Generate unit tests for the following ${language ?? 'plaintext'} code:\n\n\`\`\`${language ?? 'plaintext'}\n${code}\n\`\`\``;
 
+      // Use orchestrator if MCP is enabled and room context is available
+      if (config.mcp.enabled && mcpManager.hasTools() && roomNanoid) {
         agenticResult = await runAgenticLoop({
           kind: 'test',
           systemInstruction,
@@ -529,18 +606,23 @@ Rules:
           res,
           abortSignal: undefined,
           cacheKind: 'test',
-        }, createGenerateFunction());
+        }, createGenerateFunction(resolvedCtx));
 
         usage = { text: agenticResult.text, tokens: agenticResult.tokens };
       } else {
-        // Fall back to direct Gemini streaming (no tools)
-        usage = await generateTests(
-          { code, language: language ?? 'plaintext' },
-          res,
-          userId,
+        const stream = executeStreamWithFallback(
+          resolvedCtx,
+          {
+            model: resolvedCtx.model,
+            systemInstruction,
+            prompt: userPrompt,
+          },
+          'test',
         );
+
+        usage = await streamDirectAiResponse(stream, res, code.length);
       }
-    } catch (err) {
+    } catch {
       try {
         res.write(`data: ${JSON.stringify({ error: 'Test generation failed', done: true })}\n\n`);
         res.end();
@@ -548,19 +630,7 @@ Rules:
         // Response may have already been closed
       }
     } finally {
-      if (userId && roomNanoid) {
-        const dbUserId = await resolveDbUserId(userId);
-        const roomId = await resolveRoomIdFromNanoid(roomNanoid);
-        if (dbUserId && roomId) {
-          const contextInfo: Record<string, unknown> = { char_count: code.length, code: usage.text };
-          if (agenticResult?.usedTools) {
-            contextInfo.mcp_tools_used = agenticResult.toolsUsed;
-            contextInfo.mcp_rounds = agenticResult.rounds;
-            contextInfo.mcp_tool_ms = agenticResult.toolMs;
-          }
-          await logAiUsage(roomId, dbUserId, 'test', language ?? 'plaintext', usage.tokens, null, contextInfo);
-        }
-      }
+      await logFeatureUsage(userId, roomNanoid, 'test', language ?? 'plaintext', usage, resolvedCtx, agenticResult, { char_count: code.length, code: usage.text });
     }
   },
 );
@@ -579,7 +649,7 @@ Rules:
 router.post(
   '/implement',
   requireAuth,
-  rateLimit({ bucket: 'ai:gemini', max_requests: config.gemini.rate_limit_per_min }),
+  aiRateLimit({ bucket: 'ai:gemini', max_requests: config.gemini.rate_limit_per_min }),
   async (req: Request, res: Response) => {
     const userId = ((req as unknown as Record<string, unknown>).user as { sub?: string })?.sub;
     if (!userId) {
@@ -625,13 +695,14 @@ router.post(
       'X-Accel-Buffering': 'no',
     });
 
-    try {
-      let usage: AIStreamResult = { text: '', tokens: 0 };
-      let agenticResult: AgenticResult | null = null;
+    let usage: AIStreamResult = { text: '', tokens: 0 };
+    let agenticResult: AgenticResult | null = null;
+    let resolvedCtx: ResolvedAiContext | null = null;
 
-      // Use orchestrator if MCP is enabled and room context is available
-      if (config.mcp.enabled && mcpManager.hasTools() && room_nanoid) {
-        const systemInstruction = `You are a code implementation assistant. Given a comment describing what to implement and the surrounding code context, generate the implementation code.
+    try {
+      resolvedCtx = await resolveAiContext(user.id, 'implement');
+
+      const systemInstruction = `You are a code implementation assistant. Given a comment describing what to implement and the surrounding code context, generate the implementation code.
 
 Rules:
 - Return ONLY the implementation code — no explanations, no surrounding commentary
@@ -640,8 +711,10 @@ Rules:
 - Use the surrounding code's conventions (naming, formatting)
 - If the comment is ambiguous, make a reasonable interpretation and note it in a code comment`;
 
-        const userPrompt = `Comment: ${comment}\n\nSurrounding ${language ?? 'plaintext'} code:\n\n\`\`\`${language ?? 'plaintext'}\n${code}\n\`\`\`\n\nImplement the code described by the comment.`;
+      const userPrompt = `Comment: ${comment}\n\nSurrounding ${language ?? 'plaintext'} code:\n\n\`\`\`${language ?? 'plaintext'}\n${code}\n\`\`\`\n\nImplement the code described by the comment.`;
 
+      // Use orchestrator if MCP is enabled and room context is available
+      if (config.mcp.enabled && mcpManager.hasTools() && room_nanoid) {
         agenticResult = await runAgenticLoop({
           kind: 'implement',
           systemInstruction,
@@ -651,37 +724,31 @@ Rules:
           res,
           abortSignal: undefined,
           // No cacheKind for implement — it's deliberately not cached
-        }, createGenerateFunction());
+        }, createGenerateFunction(resolvedCtx));
 
         usage = { text: agenticResult.text, tokens: agenticResult.tokens };
       } else {
-        // Fall back to direct Gemini streaming (no tools)
-        usage = await generateFromComment(
-          { comment, code, language: language ?? 'plaintext' },
-          res,
-          userId,
+        const stream = executeStreamWithFallback(
+          resolvedCtx,
+          {
+            model: resolvedCtx.model,
+            systemInstruction,
+            prompt: userPrompt,
+          },
+          'implement',
         );
-      }
 
-      if (room_nanoid) {
-        const roomId = await resolveRoomIdFromNanoid(room_nanoid);
-        if (roomId) {
-          const contextInfo: Record<string, unknown> = { char_count: code.length, code: usage.text };
-          if (agenticResult?.usedTools) {
-            contextInfo.mcp_tools_used = agenticResult.toolsUsed;
-            contextInfo.mcp_rounds = agenticResult.rounds;
-            contextInfo.mcp_tool_ms = agenticResult.toolMs;
-          }
-          await logAiUsage(roomId, user.id, 'implement', language ?? 'plaintext', usage.tokens, true, contextInfo);
-        }
+        usage = await streamDirectAiResponse(stream, res, code.length);
       }
-    } catch (err) {
+    } catch {
       try {
         res.write(`data: ${JSON.stringify({ error: 'Implementation failed', done: true })}\n\n`);
         res.end();
       } catch {
         // Response may have already been closed
       }
+    } finally {
+      await logFeatureUsage(userId, room_nanoid, 'implement', language ?? 'plaintext', usage, resolvedCtx, agenticResult, { char_count: code.length, code: usage.text }, true);
     }
   },
 );
@@ -756,5 +823,169 @@ router.get(
     });
   },
 );
+
+// ─── BYO API Key Management ────────────────────────────────────────
+
+/**
+ * GET /api/v1/ai/keys
+ *
+ * List all configured BYO API keys for the current user.
+ * Returns safe key hints only — never returns plaintext keys.
+ */
+router.get('/keys', requireAuth, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const userId = ((req as unknown as Record<string, unknown>).user as { sub?: string })?.sub;
+    if (!userId) {
+      res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Auth required' } });
+      return;
+    }
+
+    const dbUserId = await resolveDbUserId(userId);
+    if (!dbUserId) {
+      res.status(404).json({ success: false, error: { code: 'USER_NOT_FOUND', message: 'User not found' } });
+      return;
+    }
+
+    const keys = await listUserKeys(dbUserId);
+    res.json({ success: true, data: keys });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * POST /api/v1/ai/keys
+ *
+ * Add or update a BYO API key for a provider (openai, anthropic, gemini).
+ * Validates the key against the provider API before saving.
+ */
+router.post('/keys', requireAuth, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const userId = ((req as unknown as Record<string, unknown>).user as { sub?: string })?.sub;
+    if (!userId) {
+      res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Auth required' } });
+      return;
+    }
+
+    const dbUserId = await resolveDbUserId(userId);
+    if (!dbUserId) {
+      res.status(404).json({ success: false, error: { code: 'USER_NOT_FOUND', message: 'User not found' } });
+      return;
+    }
+
+    const { provider, api_key } = req.body as SaveAiKeyRequest;
+
+    if (!provider || !api_key) {
+      res.status(400).json({
+        success: false,
+        error: { code: 'VALIDATION_ERROR', message: 'provider and api_key are required' },
+      });
+      return;
+    }
+
+    const validProviders: ByoProvider[] = ['openai', 'anthropic', 'gemini'];
+    if (!validProviders.includes(provider)) {
+      res.status(400).json({
+        success: false,
+        error: { code: 'VALIDATION_ERROR', message: `Invalid provider. Must be one of: ${validProviders.join(', ')}` },
+      });
+      return;
+    }
+
+    const result = await saveUserKey(dbUserId, provider, api_key.trim());
+
+    if (!result.success) {
+      res.status(400).json({
+        success: false,
+        error: { code: 'KEY_VALIDATION_FAILED', message: result.message ?? 'Failed to validate or save key' },
+      });
+      return;
+    }
+
+    res.status(201).json({ success: true, data: result.data });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * DELETE /api/v1/ai/keys/:provider
+ *
+ * Delete a configured BYO API key for a provider.
+ */
+router.delete('/keys/:provider', requireAuth, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const userId = ((req as unknown as Record<string, unknown>).user as { sub?: string })?.sub;
+    if (!userId) {
+      res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Auth required' } });
+      return;
+    }
+
+    const dbUserId = await resolveDbUserId(userId);
+    if (!dbUserId) {
+      res.status(404).json({ success: false, error: { code: 'USER_NOT_FOUND', message: 'User not found' } });
+      return;
+    }
+
+    const provider = req.params.provider as ByoProvider;
+    const validProviders: ByoProvider[] = ['openai', 'anthropic', 'gemini'];
+    if (!validProviders.includes(provider)) {
+      res.status(400).json({
+        success: false,
+        error: { code: 'VALIDATION_ERROR', message: `Invalid provider. Must be one of: ${validProviders.join(', ')}` },
+      });
+      return;
+    }
+
+    const result = await deleteUserKey(dbUserId, provider);
+
+    if (!result.success) {
+      res.status(400).json({
+        success: false,
+        error: { code: 'DELETE_FAILED', message: result.message },
+      });
+      return;
+    }
+
+    res.json({ success: true, data: { message: result.message } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * GET /api/v1/ai/status
+ *
+ * Overview of configured pooled providers and the user's active BYO keys.
+ */
+router.get('/status', requireAuth, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const userId = ((req as unknown as Record<string, unknown>).user as { sub?: string })?.sub;
+    let byoKeys: UserAiKeyDto[] = [];
+
+    if (userId) {
+      const dbUserId = await resolveDbUserId(userId);
+      if (dbUserId) {
+        byoKeys = await listUserKeys(dbUserId);
+      }
+    }
+
+    const pooled = [
+      { name: 'openrouter' as const, available: Boolean(config.openrouter.api_key), model: config.openrouter.assist_model },
+      { name: 'gemini' as const, available: Boolean(config.gemini.api_key), model: config.gemini.free_model },
+      { name: 'groq' as const, available: Boolean(config.groq.api_key), model: config.groq.model },
+    ];
+
+    res.json({
+      success: true,
+      data: {
+        pooled_providers: pooled,
+        byo_keys: byoKeys,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
 
 export default router;

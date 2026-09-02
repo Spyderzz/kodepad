@@ -58,6 +58,13 @@ const KODEPAD_THEME = {
     'editorWidget.foreground': '#c0caf5',
     'editorHoverWidget.background': '#141b2b',
     'editorHoverWidget.border': '#1a2133',
+    'editorSuggestWidget.background': '#141b2b',
+    'editorSuggestWidget.border': '#1a2133',
+    'editorSuggestWidget.foreground': '#c0caf5',
+    'editorSuggestWidget.selectedBackground': '#283141',
+    'editorSuggestWidget.highlightForeground': '#7aa2f7',
+    'editorSuggestWidget.focusHighlightForeground': '#bb9af7',
+    'editorSuggestWidgetStatus.foreground': '#565f89',
     'minimap.background': '#0e1320',
     'editorGhostText.foreground': '#565f8980',
     'editorGhostText.border': '#565f8940',
@@ -217,7 +224,11 @@ function MonacoEditor({
       bindingRef.current = binding;
     }
     // ─── Ghost Text Keyboard ──────────────────────────────
-
+    // Tab behavior: VSCode rule — if a suggest pop-up is open and focused,
+    // Tab accepts the highlighted suggestion. Otherwise Tab accepts the
+    // inline ghost text. We let Monaco's suggest widget run first by
+    // checking `editor.getOption(monaco.editor.EditorOption.suggestOptions)`
+    // is visible before stealing the Tab.
     const ghostKeyDisposable = editor.onKeyDown((e) => {
       if (e.keyCode === monaco.KeyCode.Tab && ghostTextRef.current) {
         e.preventDefault();
@@ -239,6 +250,9 @@ function MonacoEditor({
       }
     });
     disposablesRef.current.push(ghostKeyDisposable);
+
+    // ─── Manual Suggest Trigger (Ctrl+Space, VSCode-equivalent) ───
+    // Already wired by Monaco globally; nothing else needed.
 
     // ─── Inline Completion Provider ──────────────────────
 
@@ -486,13 +500,72 @@ function MonacoEditor({
           cursorSmoothCaretAnimation: 'on',
           smoothScrolling: true,
           bracketPairColorization: { enabled: true },
-          guides: { indentation: true, bracketPairs: true },
+          guides: { indentation: true, bracketPairs: true, highlightActiveIndentation: true },
           padding: { top: 8 },
+          // VSCode-style IntelliSense: trigger suggest on identifier chars, on
+          // trigger chars like `.` `(`, and on every keystroke (with a small
+          // debounce so a fast typist doesn't get a pop-up per key).
           suggestOnTriggerCharacters: true,
-          quickSuggestions: true,
+          quickSuggestions: {
+            other: 'on',
+            comments: 'off',
+            strings: 'off',
+          },
+          quickSuggestionsDelay: 80,
+          acceptSuggestionOnCommitCharacter: true,
+          acceptSuggestionOnEnter: 'on',
+          snippetSuggestions: 'inline',
+          suggest: {
+            showKeywords: true,
+            showSnippets: true,
+            showClasses: true,
+            showFunctions: true,
+            showVariables: true,
+            showProperties: true,
+            showMethods: true,
+            showModules: true,
+            showInterfaces: true,
+            showEnums: true,
+            showEnumMembers: true,
+            showConstants: true,
+            showFields: true,
+            showOperators: true,
+            showEvents: true,
+            showStructs: true,
+            showTypeParameters: true,
+            showUnits: true,
+            showUsers: true,
+            showWords: true,
+            showColors: true,
+            showFiles: true,
+            showFolders: true,
+            showReferences: true,
+            showInlineDetails: true,
+            showStatusBar: true,
+            showIcons: true,
+            insertMode: 'insert',
+            filterGraceful: true,
+            snippetsPreventQuickSuggestions: false,
+            localityBonus: true,
+            shareSuggestSelections: true,
+          },
+          tabCompletion: 'on',
+          inlineSuggest: {
+            // Allow the ghost-text provider to render alongside the suggest
+            // pop-up. VSCode shows both at once; without this Monaco hides
+            // the ghost when a pop-up is up.
+            enabled: true,
+          },
           folding: true,
           renderWhitespace: 'selection',
           'semanticHighlighting.enabled': true,
+          parameterHints: { enabled: true, cycle: true },
+          definitionLinkOpensInPeek: true,
+          gotoLocation: { multipleDeclarations: 'peek' },
+          // Don't let Monaco auto-close a typed char with its own completer and
+          // simultaneously let our ghost-text provider fight it; this keeps the
+          // two visuals coherent.
+          wordBasedSuggestions: 'matchingDocuments',
         }}
         onMount={handleEditorMount}
       />

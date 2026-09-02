@@ -13,7 +13,6 @@ import type {
   TestCase,
   ChallengeSession,
   ChallengeSubmission,
-  ChallengeStatus,
   ChallengeQuestionCreateRequest,
   ChallengeQuestionUpdateRequest,
   ChallengeSubmitRequest,
@@ -64,28 +63,30 @@ async function runTests(
     return { passed: 0, total: 0, details: [] };
   }
 
-  const details: Array<{ testIndex: number; passed: boolean; actual: string; expected: string }> = [];
-  let passed = 0;
-
-  for (let i = 0; i < testCases.length; i++) {
-    const tc = testCases[i];
+  const testPromises = testCases.map(async (tc, i) => {
     try {
-      // `executeCode` holds the Judge0 request open until the sandbox exits. This
-      // was a submit plus up to 30 one-second polls per test case, so a five-case
-      // question could spend most of a minute in HTTP round trips after the code
-      // had already finished running.
       const result = await executeCode(language, code, tc.input);
-
       const actual = (result.stdout ?? '').trim();
       const expected = (tc.expected_output ?? '').trim();
       const didPass = actual === expected;
-
-      if (didPass) passed++;
-      details.push({ testIndex: i, passed: didPass, actual: actual.slice(0, 500), expected: expected.slice(0, 500) });
+      return {
+        testIndex: i,
+        passed: didPass,
+        actual: actual.slice(0, 500),
+        expected: expected.slice(0, 500),
+      };
     } catch (err) {
-      details.push({ testIndex: i, passed: false, actual: (err as Error).message, expected: tc.expected_output });
+      return {
+        testIndex: i,
+        passed: false,
+        actual: (err as Error).message,
+        expected: tc.expected_output,
+      };
     }
-  }
+  });
+
+  const details = await Promise.all(testPromises);
+  const passed = details.filter((d) => d.passed).length;
 
   return { passed, total: testCases.length, details };
 }
@@ -449,7 +450,7 @@ export async function submitAnswer(
   const testCases = (question.test_cases ?? []) as TestCase[];
   const language = await resolveRoomLanguage(session.room_id);
 
-  const { passed, total, details } = await runTests(code, language, testCases);
+  const { passed, total } = await runTests(code, language, testCases);
 
   // Record submission
   const { data: submission, error } = await supabase
@@ -492,47 +493,30 @@ export async function getRoomResults(
   total_execution_ms: number;
   submissions: ChallengeSubmission[];
 }>> {
-  // Get all sessions
-  const sessions = await getCandidateSessions(roomId);
-  const sessionIds = sessions.map((s) => s.id);
+  const { data: sessions, error } = await supabase
+    .from('challenge_sessions')
+    .select(`
+      id, user_id, room_id, current_question_index, is_active, joined_at,
+      users!inner(id, username, display_name),
+      challenge_submissions(id, session_id, question_id, code, passed_tests, total_tests, execution_time_ms, created_at)
+    `)
+    .eq('room_id', roomId)
+    .order('joined_at', { ascending: true });
 
-  if (sessionIds.length === 0) return [];
+  if (error || !sessions || sessions.length === 0) return [];
 
-  // Get all submissions for these sessions
-  const { data: subs } = await supabase
-    .from('challenge_submissions')
-    .select('*')
-    .in('session_id', sessionIds);
-
-  const submissionsBySession = new Map<string, ChallengeSubmission[]>();
-  for (const sub of (subs ?? []) as ChallengeSubmission[]) {
-    if (!submissionsBySession.has(sub.session_id)) {
-      submissionsBySession.set(sub.session_id, []);
-    }
-    submissionsBySession.get(sub.session_id)!.push(sub);
-  }
-
-  // Fetch user info
-  const userIds = sessions.map((s) => s.user_id);
-  const { data: users } = await supabase
-    .from('users')
-    .select('id, username, display_name')
-    .in('id', userIds);
-
-  const userMap = new Map((users ?? []).map((u) => [u.id, u]));
-
-  return sessions.map((s) => {
-    const subs = submissionsBySession.get(s.id) ?? [];
-    const user = userMap.get(s.user_id);
-    const passed = subs.reduce((sum, sub) => sum + sub.passed_tests, 0);
-    const total = subs.reduce((sum, sub) => sum + sub.total_tests, 0);
+  return sessions.map((s: any) => {
+    const subs = (s.challenge_submissions ?? []) as ChallengeSubmission[];
+    const user = s.users as { username: string | null; display_name: string | null } | null;
+    const passed = subs.reduce((sum, sub) => sum + (sub.passed_tests ?? 0), 0);
+    const total = subs.reduce((sum, sub) => sum + (sub.total_tests ?? 0), 0);
     const time = subs.reduce((sum, sub) => sum + (sub.execution_time_ms ?? 0), 0);
 
     return {
       user_id: s.user_id,
       username: user?.username ?? null,
       display_name: user?.display_name ?? null,
-      questions_solved: subs.filter((sub) => sub.passed_tests === sub.total_tests && sub.total_tests > 0).length,
+      questions_solved: subs.filter((sub) => sub.passed_tests === sub.total_tests && (sub.total_tests ?? 0) > 0).length,
       total_passed_tests: passed,
       total_tests: total,
       total_execution_ms: time,
@@ -582,7 +566,7 @@ export async function joinChallenge(
   }
 
   // Check if already joined
-  let { data: existing } = await supabase
+  const { data: existing } = await supabase
     .from('challenge_sessions')
     .select('*')
     .eq('room_id', roomId)

@@ -3,8 +3,11 @@
  *
  * GET    /:nanoid/vfs/tree        — List files in a room
  * POST   /:nanoid/vfs/files       — Create a new file
- * PATCH  /:nanoid/vfs/files/:path — Rename a file
  * DELETE /:nanoid/vfs/files/:path — Delete a file
+ *
+ * File renames are a client-side CRDT operation on the shared Yjs `vfs` Map
+ * (see useMultiFile.ts) — there is deliberately no server PATCH route, since a
+ * REST rename would race the collaborative state.
  */
 import { Router } from 'express';
 import { requireAuth, optionalAuth } from '../middleware/auth.js';

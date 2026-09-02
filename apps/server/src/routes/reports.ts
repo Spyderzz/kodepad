@@ -5,7 +5,7 @@
  * GET /api/v1/rooms/:nanoid/ai-report?format=pdf — Download AI report as PDF (owner)
  */
 import { Router } from 'express';
-import { requireAuth, optionalAuth } from '../middleware/auth.js';
+import { requireAuth } from '../middleware/auth.js';
 import { supabase } from '../services/supabase.js';
 import { logger } from '../lib/logger.js';
 import { getSessionReport, generateAiReportPdf } from '../services/aiUsage.js';

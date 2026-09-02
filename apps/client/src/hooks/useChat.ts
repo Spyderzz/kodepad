@@ -53,14 +53,33 @@ export function useChat({ nanoid }: UseChatOptions): UseChatReturn {
   const [isConnected, setIsConnected] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
   const offsetRef = useRef(0);
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Connect to chat WebSocket
   useEffect(() => {
     if (!nanoid) return;
 
     let cancelled = false;
+    let backoffMs = 300;
+    const MAX_BACKOFF_MS = 30_000;
+    let attempt = 0;
+
+    function scheduleReconnect() {
+      if (cancelled) return;
+      if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+      // Cap the attempt count inside a single mount so a permanently down
+      // server doesn't loop forever in the background.
+      if (attempt >= 10) return;
+      reconnectTimerRef.current = setTimeout(() => {
+        attempt += 1;
+        backoffMs = Math.min(backoffMs * 2, MAX_BACKOFF_MS);
+        void connect();
+      }, backoffMs);
+    }
 
     async function connect() {
+      if (cancelled) return;
+
       // Load message history first
       try {
         const history = await apiGet<ChatMessage[]>(`/rooms/${nanoid}/messages?limit=${MESSAGE_PAGE_SIZE}`);
@@ -78,7 +97,7 @@ export function useChat({ nanoid }: UseChatOptions): UseChatReturn {
       // Build WebSocket URL
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const host = window.location.hostname;
-      const port = import.meta.env.DEV ? '3001' : window.location.port;
+      const port = import.meta.env.DEV ? '3001' : (window.location.port ? window.location.port : '');
       let wsUrl = `${protocol}//${host}${port ? `:${port}` : ''}/ws/chat/${nanoid}`;
 
       // Add auth token if signed in
@@ -95,7 +114,11 @@ export function useChat({ nanoid }: UseChatOptions): UseChatReturn {
       wsRef.current = ws;
 
       ws.onopen = () => {
-        if (!cancelled) setIsConnected(true);
+        if (!cancelled) {
+          setIsConnected(true);
+          backoffMs = 300; // reset backoff on a successful connection
+          attempt = 0;
+        }
       };
 
       ws.onmessage = (event) => {
@@ -142,8 +165,13 @@ export function useChat({ nanoid }: UseChatOptions): UseChatReturn {
         }
       };
 
-      ws.onclose = () => {
-        if (!cancelled) setIsConnected(false);
+      ws.onclose = (event) => {
+        if (cancelled) return;
+        setIsConnected(false);
+        // 1000/1001 are a deliberate close (client nav or server shutdown);
+        // anything else (incl. 1012 server restart) should reconnect.
+        if (event.code === 1000 || event.code === 1001) return;
+        scheduleReconnect();
       };
 
       ws.onerror = () => {
@@ -155,7 +183,9 @@ export function useChat({ nanoid }: UseChatOptions): UseChatReturn {
 
     return () => {
       cancelled = true;
-      wsRef.current?.close();
+      if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+      wsRef.current?.close(1000, 'component unmount');
       wsRef.current = null;
     };
   }, [nanoid, isSignedIn]);
@@ -191,7 +221,10 @@ export function useChat({ nanoid }: UseChatOptions): UseChatReturn {
         `/rooms/${nanoid}/messages?limit=${MESSAGE_PAGE_SIZE}&offset=${offsetRef.current}`,
       );
       if (older && older.length > 0) {
-        setMessages((prev) => [...older, ...prev]);
+        // The API returns messages newest-first; the initial load reverses to
+        // chronological order, so the same reversal must apply here before the
+        // older page is prepended to the already-chronological list.
+        setMessages((prev) => [...older.slice().reverse(), ...prev]);
         offsetRef.current += older.length;
         setHasMore(older.length >= MESSAGE_PAGE_SIZE);
       } else {

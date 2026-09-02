@@ -225,20 +225,22 @@ export async function getSubmission(token: string): Promise<ExecutionResult | nu
  * Poll an existing submission until Judge0 reports a terminal status.
  *
  * The fallback path, for deployments that will not hold a request open.
+ * Uses adaptive polling starting fast (100ms) and backing off up to 1000ms
+ * to reduce turnaround latency on short-lived scripts.
  */
 async function pollUntilComplete(token: string): Promise<ExecutionResult> {
-  const pollInterval = 1000; // 1 second
-  const maxAttempts = Math.floor(config.judge0.timeout / pollInterval);
-  let attempts = 0;
+  let pollInterval = 100; // start at 100ms for fast feedback
+  const maxInterval = 1000;
+  const startTime = Date.now();
 
-  while (attempts < maxAttempts) {
+  while (Date.now() - startTime < config.judge0.timeout) {
     const result = await getSubmission(token);
     if (result !== null) {
       return result;
     }
 
-    attempts++;
     await new Promise((resolve) => setTimeout(resolve, pollInterval));
+    pollInterval = Math.min(Math.round(pollInterval * 1.5), maxInterval);
   }
 
   // Timeout — execution did not complete within the configured window

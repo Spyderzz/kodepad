@@ -212,11 +212,20 @@ export async function confirmVerification(
   email: string,
   code: string,
   userId: string,
+  callerEmail?: string,
 ): Promise<{
   success: boolean;
   message: string;
   college?: College;
 }> {
+  // Defense in depth: the email being confirmed must match the authenticated
+  // caller's Clerk email. The REST route already enforces this, but the service
+  // is also reachable from other callers, and an OTP is single-factor on the
+  // email itself — never let a code mint college membership for a different user.
+  if (callerEmail && callerEmail.toLowerCase() !== email.toLowerCase()) {
+    return { success: false, message: 'You can only confirm verification for your own email address' };
+  }
+
   // Find the latest unverified OTP for this email
   const { data: otp, error: findError } = await supabase
     .from('verification_codes')
@@ -358,7 +367,7 @@ export async function registerInstitution(
         message: `DNS TXT record not found. Please add the following TXT record to your domain:\n\nName: @\nValue: ${verificationToken}\n\nThen try again.`,
       };
     }
-  } catch (err) {
+  } catch {
     return {
       success: false,
       message: `Could not verify DNS records for ${cleanDomain}. Ensure the domain exists and has DNS configured.`,

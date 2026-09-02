@@ -98,7 +98,7 @@ export interface RegisterOptions {
  * would start with a digit is prefixed rather than dropped.
  */
 function sanitize(name: string): string {
-  const cleaned = name.replace(/[^a-zA-Z0-9_.\-]/g, '_');
+  const cleaned = name.replace(/[^a-zA-Z0-9_.-]/g, '_');
   return /^[a-zA-Z_]/.test(cleaned) ? cleaned : `t_${cleaned}`;
 }
 

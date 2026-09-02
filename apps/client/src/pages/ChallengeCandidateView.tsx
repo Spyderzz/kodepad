@@ -1,6 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { useAuth } from '@clerk/clerk-react';
 import { apiGet, apiPost } from '../services/api';
 import { useChallengeYjs } from '../hooks/useChallengeYjs';
 import { executeCode } from '../services/execute';
@@ -42,7 +41,6 @@ function formatTime(ms: number): string {
 
 export default function ChallengeCandidateView() {
   const { nanoid } = useParams<{ nanoid: string }>();
-  const { isSignedIn, isLoaded } = useAuth();
 
   const [room, setRoom] = useState<RoomMeta | null>(null);
   const [questions, setQuestions] = useState<ChallengeQuestion[]>([]);

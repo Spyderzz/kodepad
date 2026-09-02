@@ -4,6 +4,7 @@
  * Handles all profile-related data access and business logic.
  */
 import { supabase } from './supabase.js';
+import { redis } from './redis.js';
 import { logger } from '../lib/logger.js';
 import type {
   PublicProfile,
@@ -18,6 +19,8 @@ import type {
 } from '@kodepad/shared';
 
 const MAX_PORTFOLIO_ITEMS = 5;
+const PUBLIC_PROFILE_CACHE_TTL = 300; // 5 minutes
+const cacheKey = (slug: string) => `profile:public:${slug.toLowerCase()}`;
 
 // ─── Helpers ────────────────────────────────────────────────────────
 
@@ -49,40 +52,52 @@ async function getCollegeForUser(userId: string): Promise<{ id: string; name: st
  * Includes computed stats.
  */
 export async function getPublicProfile(slug: string): Promise<PublicProfile | null> {
+  const cleanSlug = slug.trim().toLowerCase();
+
+  // Try Redis cache first
+  try {
+    const cached = await redis.get(cacheKey(cleanSlug));
+    if (cached) {
+      return JSON.parse(cached) as PublicProfile;
+    }
+  } catch (cacheErr) {
+    logger.debug('Redis cache miss or error reading profile cache', { slug: cleanSlug, error: (cacheErr as Error).message });
+  }
+
   const { data: user, error } = await supabase
     .from('users')
     .select('id, username, display_name, avatar_url, created_at, bio, skills, github_url, twitter_url, website_url')
-    .eq('profile_slug', slug)
+    .eq('profile_slug', cleanSlug)
     .maybeSingle();
 
   if (error || !user) return null;
 
-  // Fetch CP accounts
+  // Fetch CP accounts with specific columns only
   const { data: cpAccounts } = await supabase
     .from('user_cp_accounts')
-    .select('*')
+    .select('id, user_id, platform, handle, rating, max_rating, solved_count, verified, last_synced_at')
     .eq('user_id', user.id)
     .order('platform', { ascending: true });
 
-  // Fetch portfolio items
+  // Fetch portfolio items with specific columns only
   const { data: portfolio } = await supabase
     .from('portfolio_items')
-    .select('*')
+    .select('id, user_id, type, title, description, url, thumbnail_url, position, created_at')
     .eq('user_id', user.id)
     .order('position', { ascending: true });
 
-  // Compute stats
+  // Compute stats (bounded room language retrieval)
   const [roomsCreated, contribStats, execCount, languages, college] = await Promise.all([
     supabase.from('rooms').select('id', { count: 'exact', head: true }).eq('owner_id', user.id),
     supabase.from('contributor_stats').select('approved_count').eq('user_id', user.id),
     supabase.from('execution_logs').select('id', { count: 'exact', head: true }).eq('user_id', user.id),
-    supabase.from('rooms').select('language').eq('owner_id', user.id),
+    supabase.from('rooms').select('language').eq('owner_id', user.id).limit(100),
     getCollegeForUser(user.id),
   ]);
 
-  const languagesUsed = [...new Set((languages.data ?? []).map((r) => r.language))];
+  const languagesUsed = Array.from(new Set((languages.data ?? []).map((r: { language: string }) => r.language)));
 
-  return {
+  const profile: PublicProfile = {
     user: {
       id: user.id,
       username: user.username,
@@ -106,6 +121,14 @@ export async function getPublicProfile(slug: string): Promise<PublicProfile | nu
       member_since: user.created_at,
     },
   };
+
+  try {
+    await redis.setex(cacheKey(cleanSlug), PUBLIC_PROFILE_CACHE_TTL, JSON.stringify(profile));
+  } catch (cacheErr) {
+    logger.debug('Failed to cache public profile', { slug: cleanSlug, error: (cacheErr as Error).message });
+  }
+
+  return profile;
 }
 
 /**
@@ -155,6 +178,15 @@ export async function updateProfile(
   if (error) {
     logger.error('Failed to update profile', { error: error.message, userId });
     return { success: false, message: 'Failed to update profile' };
+  }
+
+  // Invalidate profile cache if slug is known
+  if (data.profile_slug) {
+    try {
+      await redis.del(cacheKey(data.profile_slug));
+    } catch {
+      // Ignore cache invalidation error
+    }
   }
 
   return { success: true, message: 'Profile updated' };

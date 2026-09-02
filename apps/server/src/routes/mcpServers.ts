@@ -19,7 +19,6 @@ import { Router } from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import { requireAuth } from '../middleware/auth.js';
 import { config } from '../lib/config.js';
-import { logger } from '../lib/logger.js';
 import { roomMcpRegistry } from '../services/mcp/registry.js';
 import { supabase } from '../services/supabase.js';
 import type { RoomMcpOverride } from '@kodepad/shared';

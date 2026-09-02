@@ -32,6 +32,11 @@ function requireUserId(req: Record<string, unknown>): string {
   return userId;
 }
 
+/**
+ * Resolve the Supabase `users.id` for a Clerk sub, or null when the user has not
+ * synced. Used by the non-owner routes (request-to-contribute, diff view) that
+ * need a db id without the owner-only verification.
+ */
 async function resolveDbUserId(clerkId: string): Promise<string | null> {
   const { data } = await supabase
     .from('users')
@@ -41,39 +46,41 @@ async function resolveDbUserId(clerkId: string): Promise<string | null> {
   return data?.id ?? null;
 }
 
-async function findRoomByNanoid(nanoid: string): Promise<RoomRow | null> {
-  const { data } = await supabase
-    .from('rooms')
-    .select('*')
-    .eq('nanoid', nanoid)
-    .maybeSingle();
-  return data;
-}
-
-async function getMemberRole(roomId: string, dbUserId: string): Promise<string | null> {
-  const { data } = await supabase
-    .from('room_members')
-    .select('role')
-    .eq('room_id', roomId)
-    .eq('user_id', dbUserId)
-    .maybeSingle();
-  return data?.role ?? null;
-}
-
+/**
+ * Resolve a room plus the calling user's own membership in one PostgREST query,
+ * matching the optimized `findRoomForCaller` / `verifyOwnership` pattern used in
+ * rooms.ts (which replaced three sequential round trips). Returns null if the
+ * room is missing, and throws a structured 404/403 when the caller is not the
+ * room owner.
+ */
 async function verifyOwnership(
   nanoid: string,
   clerkId: string,
 ): Promise<{ room: RoomRow; dbUserId: string }> {
-  const room = await findRoomByNanoid(nanoid);
-  if (!room) throw { statusCode: 404, code: 'NOT_FOUND', message: 'Room not found' };
+  const { data } = await supabase
+    .from('rooms')
+    .select('*, room_members(role, user_id, users!inner(clerk_id, id))')
+    .eq('nanoid', nanoid)
+    .eq('room_members.users.clerk_id', clerkId)
+    .maybeSingle();
 
-  const dbUserId = await resolveDbUserId(clerkId);
-  if (!dbUserId) throw { statusCode: 404, code: 'USER_NOT_FOUND', message: 'User not found' };
+  if (!data) {
+    throw { statusCode: 404, code: 'NOT_FOUND', message: 'Room not found' };
+  }
 
-  const role = await getMemberRole(room.id, dbUserId);
-  if (role !== 'owner') throw { statusCode: 403, code: 'FORBIDDEN', message: 'Only the room owner can perform this action' };
+  const { room_members: members, ...room } = data as unknown as RoomRow & {
+    room_members?: Array<{ role: string; user_id: string }> | null;
+  };
 
-  return { room, dbUserId };
+  const membership = members?.[0] ?? null;
+  if (!membership) {
+    throw { statusCode: 403, code: 'FORBIDDEN', message: 'Only the room owner can perform this action' };
+  }
+  if (membership.role !== 'owner') {
+    throw { statusCode: 403, code: 'FORBIDDEN', message: 'Only the room owner can perform this action' };
+  }
+
+  return { room: room as RoomRow, dbUserId: membership.user_id };
 }
 
 // ─── POST /api/v1/rooms/:nanoid/contributions ──────────────
@@ -89,14 +96,24 @@ router.post('/:nanoid/contributions', requireAuth, async (req, res, next) => {
     }
 
     const nanoid = req.params.nanoid as string;
-    const room = await findRoomByNanoid(nanoid);
+    const { data: room } = await supabase
+      .from('rooms')
+      .select('id')
+      .eq('nanoid', nanoid)
+      .maybeSingle();
     if (!room) {
       res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Room not found' } });
       return;
     }
 
     // Check user is a spectator (only spectators can request to contribute)
-    const role = await getMemberRole(room.id, dbUserId);
+    const { data: member } = await supabase
+      .from('room_members')
+      .select('role')
+      .eq('room_id', room.id)
+      .eq('user_id', dbUserId)
+      .maybeSingle();
+    const role = member?.role ?? null;
     if (!role || role === 'owner') {
       res.status(400).json({ success: false, error: { code: 'INVALID_ROLE', message: 'Only spectators can request to contribute' } });
       return;
@@ -195,10 +212,8 @@ router.post('/:nanoid/contributions/:id/approve', requireAuth, async (req, res, 
     const nanoid = req.params.nanoid as string;
     const requestId = req.params.id as string;
 
-    // Only owner can approve
-    await verifyOwnership(nanoid, clerkId);
-
-    const { dbUserId } = await resolveDbUserId(clerkId).then(id => ({ dbUserId: id! }));
+    // Only owner can approve. verifyOwnership already resolved the owner's db id.
+    const { dbUserId } = await verifyOwnership(nanoid, clerkId);
 
     const request = await contribService.approveRequest(requestId, nanoid, dbUserId);
 
@@ -222,9 +237,9 @@ router.post('/:nanoid/contributions/:id/reject', requireAuth, async (req, res, n
     const nanoid = req.params.nanoid as string;
     const requestId = req.params.id as string;
 
-    await verifyOwnership(nanoid, clerkId);
+    // Only owner can reject. verifyOwnership already resolved the owner's db id.
+    const { dbUserId } = await verifyOwnership(nanoid, clerkId);
 
-    const { dbUserId } = await resolveDbUserId(clerkId).then(id => ({ dbUserId: id! }));
     const request = await contribService.rejectRequest(requestId, dbUserId);
 
     res.json({ success: true, data: request });
@@ -247,7 +262,7 @@ router.post('/:nanoid/contributions/:id/merge', requireAuth, async (req, res, ne
     const nanoid = req.params.nanoid as string;
     const requestId = req.params.id as string;
 
-    const { room, dbUserId } = await verifyOwnership(nanoid, clerkId);
+    const { room } = await verifyOwnership(nanoid, clerkId);
     const request = await contribService.mergeRequest(requestId, nanoid);
 
     // Auto-promotion check
@@ -274,10 +289,39 @@ router.get('/:nanoid/contributions/:id/diff', requireAuth, async (req, res, next
     const nanoid = req.params.nanoid as string;
     const requestId = req.params.id as string;
 
-    // Verify the user is either the owner or the contributor
     const clerkId = getUserId(req as unknown as Record<string, unknown>);
     if (!clerkId) {
       res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Authentication required' } });
+      return;
+    }
+
+    const dbUserId = await resolveDbUserId(clerkId);
+    if (!dbUserId) {
+      res.status(404).json({ success: false, error: { code: 'USER_NOT_FOUND', message: 'User not found' } });
+      return;
+    }
+
+    // Verify the caller is either the room owner or the contribution requester.
+    // The contribution request is fetched first so both paths share one query.
+    const { data: request } = await supabase
+      .from('contribution_requests')
+      .select('room_id, requester_id, rooms!inner(nanoid, owner_id)')
+      .eq('id', requestId)
+      .eq('rooms.nanoid', nanoid)
+      .maybeSingle();
+
+    if (!request) {
+      res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Contribution request not found' } });
+      return;
+    }
+
+    // `rooms!inner(...)` on a belongs-to FK returns a single object, not an
+    // array — indexing [0] would always be undefined and the ownership check
+    // would fail for the room owner.
+    const isOwner = (request.rooms as unknown as { owner_id: string } | undefined)?.owner_id === dbUserId;
+    const isRequester = request.requester_id === dbUserId;
+    if (!isOwner && !isRequester) {
+      res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Only the room owner or the contributor can view this diff' } });
       return;
     }
 

@@ -6,7 +6,7 @@
  *
  * Integration: Use with MonacoEditor to render ghost text as inline decorations.
  */
-import { useRef, useCallback, useState } from 'react';
+import { useEffect, useRef, useCallback, useState } from 'react';
 import { apiPost } from '../services/api';
 
 interface UseGhostTextOptions {
@@ -43,6 +43,17 @@ export function useGhostText({
   // Usage log row the displayed suggestion was recorded under, so accepting it
   // can be reported back. Cleared whenever the suggestion goes away.
   const logIdRef = useRef<string | null>(null);
+
+  // Clear any pending debounce on unmount so the completion callback can never
+  // fire on an unmounted component.
+  useEffect(() => {
+    return () => {
+      if (debounceRef.current) {
+        clearTimeout(debounceRef.current);
+        debounceRef.current = null;
+      }
+    };
+  }, []);
 
   /**
    * Debounce and trigger a completion request.

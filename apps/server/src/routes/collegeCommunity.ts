@@ -13,9 +13,8 @@
  */
 import { Router } from 'express';
 import type { Request } from 'express';
-import { requireAuth, type AuthRequest } from '../middleware/auth.js';
+import { requireAuth } from '../middleware/auth.js';
 import { requireCollegeAdmin } from '../middleware/collegeAdmin.js';
-import { logger } from '../lib/logger.js';
 import * as collegeCommunityService from '../services/collegeCommunity.js';
 import { supabase } from '../services/supabase.js';
 
@@ -42,26 +41,15 @@ router.get('/:id/leaderboard', requireAuth, async (req, res, next) => {
       return;
     }
 
-    // Verify user is a member of this college
-    const { data: user } = await supabase
-      .from('users')
-      .select('id')
-      .eq('clerk_id', clerkId)
-      .single();
-
-    if (!user) {
-      res.status(401).json({ success: false, error: { code: 'USER_NOT_SYNCED', message: 'Account not synced' } });
-      return;
-    }
-
-    const { data: member } = await supabase
+    // Verify user is a member of this college in a single query
+    const { data: memberRecord } = await supabase
       .from('college_members')
-      .select('id')
+      .select('id, user_id, users!inner(id, clerk_id)')
       .eq('college_id', collegeId)
-      .eq('user_id', user.id)
+      .eq('users.clerk_id', clerkId)
       .maybeSingle();
 
-    if (!member) {
+    if (!memberRecord) {
       res.status(403).json({ success: false, error: { code: 'NOT_MEMBER', message: 'Not a member of this college' } });
       return;
     }
@@ -89,30 +77,19 @@ router.get('/:id/leaderboard/me', requireAuth, async (req, res, next) => {
       return;
     }
 
-    const { data: user } = await supabase
-      .from('users')
-      .select('id')
-      .eq('clerk_id', clerkId)
-      .single();
-
-    if (!user) {
-      res.status(401).json({ success: false, error: { code: 'USER_NOT_SYNCED', message: 'Account not synced' } });
-      return;
-    }
-
-    const { data: member } = await supabase
+    const { data: memberRecord } = await supabase
       .from('college_members')
-      .select('id')
+      .select('id, user_id, users!inner(id, clerk_id)')
       .eq('college_id', collegeId)
-      .eq('user_id', user.id)
+      .eq('users.clerk_id', clerkId)
       .maybeSingle();
 
-    if (!member) {
+    if (!memberRecord) {
       res.status(403).json({ success: false, error: { code: 'NOT_MEMBER', message: 'Not a member of this college' } });
       return;
     }
 
-    const rank = await collegeCommunityService.getUserRank(collegeId, user.id, week);
+    const rank = await collegeCommunityService.getUserRank(collegeId, memberRecord.user_id, week);
     res.json({ success: true, data: rank });
   } catch (err) {
     next(err);
@@ -134,25 +111,14 @@ router.get('/:id/events', requireAuth, async (req, res, next) => {
       return;
     }
 
-    const { data: user } = await supabase
-      .from('users')
-      .select('id')
-      .eq('clerk_id', clerkId)
-      .single();
-
-    if (!user) {
-      res.status(401).json({ success: false, error: { code: 'USER_NOT_SYNCED', message: 'Account not synced' } });
-      return;
-    }
-
-    const { data: member } = await supabase
+    const { data: memberRecord } = await supabase
       .from('college_members')
-      .select('id')
+      .select('id, user_id, users!inner(id, clerk_id)')
       .eq('college_id', collegeId)
-      .eq('user_id', user.id)
+      .eq('users.clerk_id', clerkId)
       .maybeSingle();
 
-    if (!member) {
+    if (!memberRecord) {
       res.status(403).json({ success: false, error: { code: 'NOT_MEMBER', message: 'Not a member of this college' } });
       return;
     }
@@ -187,25 +153,14 @@ router.get('/:id/events/:eventId', requireAuth, async (req, res, next) => {
       return;
     }
 
-    const { data: user } = await supabase
-      .from('users')
-      .select('id')
-      .eq('clerk_id', clerkId)
-      .single();
-
-    if (!user) {
-      res.status(401).json({ success: false, error: { code: 'USER_NOT_SYNCED', message: 'Account not synced' } });
-      return;
-    }
-
-    const { data: member } = await supabase
+    const { data: memberRecord } = await supabase
       .from('college_members')
-      .select('id')
+      .select('id, user_id, users!inner(id, clerk_id)')
       .eq('college_id', collegeId)
-      .eq('user_id', user.id)
+      .eq('users.clerk_id', clerkId)
       .maybeSingle();
 
-    if (!member) {
+    if (!memberRecord) {
       res.status(403).json({ success: false, error: { code: 'NOT_MEMBER', message: 'Not a member of this college' } });
       return;
     }
@@ -227,7 +182,7 @@ router.get('/:id/events/:eventId', requireAuth, async (req, res, next) => {
     const registrations = await collegeCommunityService.getEventRegistrations(eventId);
 
     // Check if current user is registered
-    const isRegistered = await collegeCommunityService.isRegistered(eventId, user.id);
+    const isRegistered = await collegeCommunityService.isRegistered(eventId, memberRecord.user_id);
 
     res.json({
       success: true,
@@ -355,30 +310,19 @@ router.post('/:id/events/:eventId/register', requireAuth, async (req, res, next)
       return;
     }
 
-    const { data: user } = await supabase
-      .from('users')
-      .select('id')
-      .eq('clerk_id', clerkId)
-      .single();
-
-    if (!user) {
-      res.status(401).json({ success: false, error: { code: 'USER_NOT_SYNCED', message: 'Account not synced' } });
-      return;
-    }
-
-    const { data: member } = await supabase
+    const { data: memberRecord } = await supabase
       .from('college_members')
-      .select('id')
+      .select('id, user_id, users!inner(id, clerk_id)')
       .eq('college_id', collegeId)
-      .eq('user_id', user.id)
+      .eq('users.clerk_id', clerkId)
       .maybeSingle();
 
-    if (!member) {
+    if (!memberRecord) {
       res.status(403).json({ success: false, error: { code: 'NOT_MEMBER', message: 'Not a member of this college' } });
       return;
     }
 
-    const result = await collegeCommunityService.registerForEvent(eventId, user.id);
+    const result = await collegeCommunityService.registerForEvent(eventId, memberRecord.user_id);
     if (!result.success) {
       res.status(400).json({ success: false, error: { code: 'REGISTER_FAILED', message: result.message } });
       return;
@@ -405,30 +349,19 @@ router.delete('/:id/events/:eventId/register', requireAuth, async (req, res, nex
       return;
     }
 
-    const { data: user } = await supabase
-      .from('users')
-      .select('id')
-      .eq('clerk_id', clerkId)
-      .single();
-
-    if (!user) {
-      res.status(401).json({ success: false, error: { code: 'USER_NOT_SYNCED', message: 'Account not synced' } });
-      return;
-    }
-
-    const { data: member } = await supabase
+    const { data: memberRecord } = await supabase
       .from('college_members')
-      .select('id')
+      .select('id, user_id, users!inner(id, clerk_id)')
       .eq('college_id', collegeId)
-      .eq('user_id', user.id)
+      .eq('users.clerk_id', clerkId)
       .maybeSingle();
 
-    if (!member) {
+    if (!memberRecord) {
       res.status(403).json({ success: false, error: { code: 'NOT_MEMBER', message: 'Not a member of this college' } });
       return;
     }
 
-    const result = await collegeCommunityService.cancelRegistration(eventId, user.id);
+    const result = await collegeCommunityService.cancelRegistration(eventId, memberRecord.user_id);
     if (!result.success) {
       res.status(400).json({ success: false, error: { code: 'CANCEL_FAILED', message: result.message } });
       return;

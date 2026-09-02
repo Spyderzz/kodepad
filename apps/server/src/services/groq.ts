@@ -9,6 +9,7 @@
  * - Rate limiting via middleware (configured in ai route)
  */
 import Groq from 'groq-sdk';
+import { createHash } from 'node:crypto';
 import { config } from '../lib/config.js';
 import { logger } from '../lib/logger.js';
 import { estimateTokens } from './aiUsage.js';
@@ -80,9 +81,23 @@ export interface GhostTextResponse {
 
 const completionCache = new LRUCache<string>(1000);
 
+/**
+ * Hash the trailing 400 chars of context (after stripping comments and excess
+ * whitespace) so logically-equivalent contexts collide on the same cache entry.
+ * Without normalization, two visually-similar snippets differing by indentation
+ * or a single comment each get their own slot, halving cache hit rate.
+ */
 function hashContext(text: string, language: string): string {
-  const lastChars = text.slice(-200);
-  return `${language}:${lastChars}`;
+  const normalized = text
+    .slice(-400)
+    .replace(/\/\/.*$/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const digest = createHash('sha256')
+    .update(`${language}:${normalized}`, 'utf8')
+    .digest('hex')
+    .slice(0, 32);
+  return `groq:${language}:${digest}`;
 }
 
 // ─── Active Request Tracking (one at a time per user) ──────────
@@ -119,27 +134,15 @@ export async function getCompletion(
   }
 
   try {
-    // Build prompt for code completion
-    // We want the model to generate the next logical code based on context
-    const systemPrompt = `You are a code completion engine. Given the code context before the cursor, generate the most likely completion.
-Rules:
-- Complete the current line or block naturally
-- Return ONLY the completion text, no explanation
-- Match the indentation and style of the existing code
-- Keep completions concise (1-15 lines typical)
-- For single-line completions, end with the natural line continuation
-- For multi-line completions, include the block structure`;
+    // Compact system prompt — ~30 tokens instead of the prior ~120.
+    const systemPrompt = `Code completion. Return only the completion text — no prose, no fences. Match indentation.`;
 
-    const userPrompt = `Complete the following code. Return ONLY the completion text, nothing else.
+    // Truncate context so a 5000-line file doesn't bloat every request.
+    const trimmedContext = contextBefore.length > 1500
+      ? `…${contextBefore.slice(-1500)}`
+      : contextBefore;
 
-Language: ${language}
-
-Code context:
-\`\`\`${language}
-${contextBefore}
-\`\`\`
-
-Completion:`;
+    const userPrompt = `Lang: ${language}\n\`\`\`\n${trimmedContext}\n\`\`\``;
 
     const completion = await groqClient.chat.completions.create({
       model: config.groq.model,
@@ -148,7 +151,7 @@ Completion:`;
         { role: 'user', content: userPrompt },
       ],
       temperature: 0.2,
-      max_tokens: 256,
+      max_tokens: 96, // ghost text is typically a single line, not a paragraph
       stop: ['```', '\n\n\n'],
     });
 
@@ -224,20 +227,18 @@ export async function streamCompletion(
   }
 
   try {
+    const trimmedContext = contextBefore.length > 1500
+      ? `…${contextBefore.slice(-1500)}`
+      : contextBefore;
+
     const stream = await groqClient.chat.completions.create({
       model: config.groq.model,
       messages: [
-        {
-          role: 'system',
-          content: `You are a code completion engine. Complete the code naturally. Return ONLY the completion, no explanation.`,
-        },
-        {
-          role: 'user',
-          content: `Complete this ${language} code. Return ONLY the completion:\n\n${contextBefore}`,
-        },
+        { role: 'system', content: 'Code completion. Return only the completion text — no prose, no fences.' },
+        { role: 'user', content: `Lang: ${language}\n\`\`\`\n${trimmedContext}\n\`\`\`` },
       ],
       temperature: 0.2,
-      max_tokens: 256,
+      max_tokens: 96,
       stop: ['```', '\n\n\n'],
       stream: true,
     });

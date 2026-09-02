@@ -3,6 +3,7 @@ import { Webhook } from 'svix';
 import { config } from '../lib/config.js';
 import { logger } from '../lib/logger.js';
 import { supabase } from '../services/supabase.js';
+import { cascadeDeleteUser } from '../services/users.js';
 
 const router = Router();
 
@@ -146,20 +147,23 @@ router.post('/clerk', async (req, res) => {
 
       case 'user.deleted': {
         const delClerkId = data.id as string;
-        const { error: deleteError } = await supabase
-          .from('users')
-          .update({ deleted_at: new Date().toISOString() })
-          .eq('clerk_id', delClerkId);
+        try {
+          // Reuse the same cascade cleanup as DELETE /auth/me so a dashboard
+          // deletion closes owned rooms, revokes invites, and removes memberships
+          // instead of leaving orphans.
+          const deleted = await cascadeDeleteUser(delClerkId);
 
-        if (deleteError) {
-          logger.error('Failed to soft-delete user from webhook', {
-            error: deleteError.message,
-            clerkId: delClerkId,
-          });
-          throw new WebhookPersistenceError(`user.deleted failed: ${deleteError.message}`);
+          if (!deleted) {
+            // No local row to delete (already gone or never synced) — not an error.
+            logger.info('user.deleted: no matching local user', { clerkId: delClerkId });
+            break;
+          }
+
+          logger.info('User soft-deleted + cascade cleaned from Clerk webhook', { clerkId: delClerkId });
+        } catch (err) {
+          // A persistence failure must answer 500 so Svix redelivers.
+          throw new WebhookPersistenceError(`user.deleted failed: ${(err as Error).message}`);
         }
-
-        logger.info('User soft-deleted from Clerk webhook', { clerkId: delClerkId });
         break;
       }
 

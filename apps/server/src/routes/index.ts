@@ -60,7 +60,9 @@ router.get('/health', async (_req, res) => {
   // the feature off would pin every deployment at 'degraded'.
   const healthy = dbOk && redisOk && poolOk !== false;
 
-  res.json({
+  // Probes and load balancers key off the HTTP status, so a degraded dependency
+  // must surface as a non-2xx. The body still carries the structured breakdown.
+  res.status(healthy ? 200 : 503).json({
     success: true,
     data: {
       status: healthy ? 'ok' : 'degraded',

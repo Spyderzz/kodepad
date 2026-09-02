@@ -15,8 +15,8 @@
  */
 import { Router, type Request } from 'express';
 import { requireAuth, optionalAuth } from '../middleware/auth.js';
+import { AppError } from '../middleware/errorHandler.js';
 import { supabase } from '../services/supabase.js';
-import { logger } from '../lib/logger.js';
 import * as profilesService from '../services/profiles.js';
 import type { CpPlatform, PortfolioItemType } from '@kodepad/shared';
 
@@ -35,6 +35,20 @@ async function resolveDbUserId(clerkId: string): Promise<string | null> {
 
 function getReqUser(req: Request): { sub?: string } | undefined {
   return (req as { user?: { sub?: string } }).user;
+}
+
+/**
+ * Return the authenticated caller's Clerk sub, or throw a structured 401.
+ * Used in place of `reqUser?.sub ?? ''` so a missing identity is rejected
+ * instead of being passed down as an empty string (which would match no row
+ * or, worse, a row with an empty clerk_id).
+ */
+function requireClerkId(req: Request): string {
+  const sub = getReqUser(req)?.sub;
+  if (!sub) {
+    throw new AppError(401, 'UNAUTHORIZED', 'Authentication required');
+  }
+  return sub;
 }
 
 // ─── GET /api/v1/users/@:slug (PUBLIC) ──────────────────────────────
@@ -125,7 +139,7 @@ router.patch('/profile/me', requireAuth, async (req, res, next) => {
       profile_slug?: string;
     };
 
-    const result = await profilesService.updateProfile(reqUser?.sub ?? '', data);
+    const result = await profilesService.updateProfile(requireClerkId(req), data);
     if (!result.success) {
       res.status(400).json({ success: false, error: { code: 'UPDATE_FAILED', message: result.message } });
       return;
@@ -147,7 +161,7 @@ router.post('/profile/cp-accounts', requireAuth, async (req, res, next) => {
     const reqUser = getReqUser(req);
     const { platform, handle } = req.body as { platform: CpPlatform; handle: string };
 
-    const result = await profilesService.linkCpAccount(reqUser?.sub ?? '', { platform, handle });
+    const result = await profilesService.linkCpAccount(requireClerkId(req), { platform, handle });
     if (!result.success) {
       res.status(400).json({ success: false, error: { code: 'LINK_FAILED', message: result.message } });
       return;
@@ -165,7 +179,7 @@ router.post('/profile/cp-accounts', requireAuth, async (req, res, next) => {
 router.get('/profile/cp-accounts', requireAuth, async (req, res, next) => {
   try {
     const reqUser = getReqUser(req);
-    const result = await profilesService.getMyCpAccounts(reqUser?.sub ?? '');
+    const result = await profilesService.getMyCpAccounts(requireClerkId(req));
     res.json({ success: true, data: result.data });
   } catch (err) {
     next(err);
@@ -180,7 +194,7 @@ router.delete('/profile/cp-accounts/:platform', requireAuth, async (req, res, ne
     const reqUser = getReqUser(req);
     const platform = req.params.platform as CpPlatform;
 
-    const result = await profilesService.unlinkCpAccount(reqUser?.sub ?? '', platform);
+    const result = await profilesService.unlinkCpAccount(requireClerkId(req), platform);
     if (!result.success) {
       res.status(400).json({ success: false, error: { code: 'UNLINK_FAILED', message: result.message } });
       return;
@@ -200,7 +214,7 @@ router.post('/profile/cp-accounts/:platform/sync', requireAuth, async (req, res,
     const reqUser = getReqUser(req);
     const platform = req.params.platform as CpPlatform;
 
-    const result = await profilesService.syncCpAccount(reqUser?.sub ?? '', platform);
+    const result = await profilesService.syncCpAccount(requireClerkId(req), platform);
     if (!result.success) {
       res.status(400).json({ success: false, error: { code: 'SYNC_FAILED', message: result.message } });
       return;
@@ -228,7 +242,7 @@ router.post('/profile/portfolio', requireAuth, async (req, res, next) => {
       thumbnail_url?: string;
     };
 
-    const result = await profilesService.addPortfolioItem(reqUser?.sub ?? '', { type, title, description, url, thumbnail_url });
+    const result = await profilesService.addPortfolioItem(requireClerkId(req), { type, title, description, url, thumbnail_url });
     if (!result.success) {
       res.status(400).json({ success: false, error: { code: 'ADD_FAILED', message: result.message } });
       return;
@@ -248,7 +262,7 @@ router.patch('/profile/portfolio/reorder', requireAuth, async (req, res, next) =
     const reqUser = getReqUser(req);
     const { item_ids } = req.body as { item_ids: string[] };
 
-    const result = await profilesService.reorderPortfolio(reqUser?.sub ?? '', { item_ids });
+    const result = await profilesService.reorderPortfolio(requireClerkId(req), { item_ids });
     if (!result.success) {
       res.status(400).json({ success: false, error: { code: 'REORDER_FAILED', message: result.message } });
       return;
@@ -275,7 +289,7 @@ router.patch('/profile/portfolio/:id', requireAuth, async (req, res, next) => {
       thumbnail_url?: string;
     };
 
-    const result = await profilesService.updatePortfolioItem(reqUser?.sub ?? '', { id, type, title, description, url, thumbnail_url });
+    const result = await profilesService.updatePortfolioItem(requireClerkId(req), { id, type, title, description, url, thumbnail_url });
     if (!result.success) {
       res.status(400).json({ success: false, error: { code: 'UPDATE_FAILED', message: result.message } });
       return;
@@ -295,7 +309,7 @@ router.delete('/profile/portfolio/:id', requireAuth, async (req, res, next) => {
     const reqUser = getReqUser(req);
     const id = req.params.id as string;
 
-    const result = await profilesService.deletePortfolioItem(reqUser?.sub ?? '', id);
+    const result = await profilesService.deletePortfolioItem(requireClerkId(req), id);
     if (!result.success) {
       res.status(400).json({ success: false, error: { code: 'DELETE_FAILED', message: result.message } });
       return;

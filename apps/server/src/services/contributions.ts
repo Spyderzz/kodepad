@@ -16,7 +16,6 @@ import { invalidateCachedRoom } from '../lib/cache.js';
 import { getRoomState } from '../ws/roomState.js';
 import { cleanupShadowDoc } from '../ws/shadowHandler.js';
 import type { ContributionRequestRow } from '../db/schema.js';
-import { recordActivity as recordCollegeActivity } from './collegeCommunity.js';
 
 const SHADOW_TTL_MS = 30 * 60 * 1000; // 30 minutes
 const DEFAULT_PROMOTION_THRESHOLD = 3;

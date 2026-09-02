@@ -128,7 +128,7 @@ export async function runAgenticLoop(
 ): Promise<AgenticResult> {
   const { kind, systemInstruction, userPrompt, roomNanoid, userId, res, abortSignal, cacheKind } = req;
 
-  let toolsUsed: McpToolInvocation[] = [];
+  const toolsUsed: McpToolInvocation[] = [];
   let totalToolMs = 0;
   let truncated = false;
   let budgetExhausted = false;
@@ -144,7 +144,7 @@ export async function runAgenticLoop(
   }
 
   // ─── Smart context assembly ──────────────────────────────────
-  let enrichedSystem = systemInstruction;
+  let enrichedSystem = `${systemInstruction}\n${TOOL_INSTRUCTIONS}`;
   let fileTreeText = '';
 
   if (roomNanoid) {
@@ -211,8 +211,8 @@ export async function runAgenticLoop(
       budgetExhausted = true;
     }
 
-    let textPartsThisRound: string[] = [];
-    let callPartsThisRound: Array<{ name: string; args: Record<string, unknown> }> = [];
+    const textPartsThisRound: string[] = [];
+    const callPartsThisRound: Array<{ name: string; args: Record<string, unknown> }> = [];
     let lastUsage: { totalTokenCount?: number } | undefined;
 
     try {
@@ -253,7 +253,6 @@ export async function runAgenticLoop(
     // ─── Handle mixed rounds (text + function calls) ─────────
     if (textPartsThisRound.length > 0 && callPartsThisRound.length > 0) {
       // Model returned both text and function calls — text is reasoning, not answer
-      const reasoningText = textPartsThisRound.join('');
       seq++;
       const frame: AiToolFrame = {
         tool: {

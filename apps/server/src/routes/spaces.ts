@@ -69,6 +69,14 @@ router.get('/:key(*)', optionalAuth, proxyLimit, async (req, res, next) => {
     }
     const roomId = keyParts[1];
 
+    // The room id comes from the caller-controlled URL path. Reject anything
+    // that is not a UUID up front so PostgREST never sees a malformed id.
+    const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (!UUID_RE.test(roomId)) {
+      res.status(400).json({ success: false, error: { code: 'VALIDATION', message: 'Invalid recording key format' } });
+      return;
+    }
+
     // Access check: room member or public room
     const reqAny = req as unknown as Record<string, unknown>;
     const clerkId = (reqAny.user as { sub?: string })?.sub ?? null;

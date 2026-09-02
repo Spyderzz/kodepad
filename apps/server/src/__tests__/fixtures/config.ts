@@ -51,6 +51,8 @@ export const testConfig: ServerConfig = {
   resend: { api_key: 're_test' },
   github: { token: 'ghp_test', client_id: '', client_secret: '' },
   gemini: { api_key: 'test', free_model: 'gemini-2.0-flash', pro_model: 'gemini-2.0-pro', rate_limit_per_min: 30 },
+  openrouter: { api_key: 'test', assist_model: 'nvidia/llama-3.1-nemotron-70b-instruct:free', complete_model: 'meta-llama/llama-3.3-70b-instruct:free', rate_limit_per_min: 30 },
+  ai_keys_master_key: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
   admin: { clerk_ids: [] },
   spaces: { region: 'nyc3', bucket: 'test', access_key: '', secret_key: '', cdn_url: '' },
   mcp: {
