@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { requireAuth } from '../middleware/auth.js';
 import { supabase } from '../services/supabase.js';
+import { cascadeDeleteUser } from '../services/users.js';
 import { logger } from '../lib/logger.js';
 
 const router = Router();
@@ -67,8 +68,10 @@ router.get('/me', requireAuth, async (req, res, next) => {
 });
 
 /**
- * PATCH /api/v1/profile/me
- * Update current user's profile fields.
+ * PATCH /api/v1/auth/me
+ * Update current user's display fields (display_name, username, avatar_url).
+ * The richer profile fields (bio, skills, urls, slug) live on
+ * PATCH /api/v1/profile/me in profiles.ts.
  */
 router.patch('/me', requireAuth, async (req, res, next) => {
   try {
@@ -119,11 +122,13 @@ router.patch('/me', requireAuth, async (req, res, next) => {
       if (typeof avatar_url === 'string') {
         try {
           const parsed = new URL(avatar_url);
-          if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+          // Only https is accepted: http would trigger mixed-content warnings on
+          // TLS-served pages and could be used as a tracking/SSRF surface.
+          if (parsed.protocol !== 'https:') {
             throw new Error('Invalid protocol');
           }
         } catch {
-          res.status(400).json({ success: false, error: { code: 'VALIDATION', message: 'avatar_url must be a valid http(s) URL' } });
+          res.status(400).json({ success: false, error: { code: 'VALIDATION', message: 'avatar_url must be a valid HTTPS URL' } });
           return;
         }
         if (avatar_url.length > 2048) {

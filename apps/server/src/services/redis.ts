@@ -78,7 +78,10 @@ export async function checkRedisConnection(): Promise<boolean> {
       const pong = await redis.ping();
       return pong === 'PONG';
     }
-    if (redis.status === 'connecting' || redis.status === 'wait') {
+    // `connect()` throws "Redis is already connecting" if the client is mid-handshake,
+    // so only kick off a connect when it's idle/ended. A 'connecting'|'wait' client
+    // is already on its way to ready and we can just wait for the ping below.
+    if (redis.status === 'connecting' || redis.status === 'wait' || redis.status === 'end' || redis.status === 'idle') {
       await redis.connect();
     }
     const pong = await redis.ping();

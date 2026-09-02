@@ -1239,7 +1239,7 @@ router.post('/:nanoid/invites', requireAuth, async (req, res, next) => {
   }
 });
 
-// ─── GET /api/v1/invites/:code ────────────────────────────────
+// ─── GET /api/v1/rooms/invites/:code ──────────────────────────
 // Resolve an invite code.
 
 router.get('/invites/:code', optionalAuth, async (req, res, next) => {

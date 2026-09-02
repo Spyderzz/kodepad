@@ -60,13 +60,15 @@ router.get('/:nanoid/recording/segments', optionalAuth, async (req, res, next) =
       return;
     }
 
-    // Check access: room member or public room
+    // Check access: room member, or a room type that is publicly replayable.
+    // Published showcases (room_type 'showcase') are public tutorials and their
+    // replays must be viewable anonymously, same as 'public' rooms.
     const reqAny = req as unknown as Record<string, unknown>;
     const clerkId = (reqAny.user as { sub?: string })?.sub ?? null;
     // The same fact decides two things: whether an unauthenticated caller gets in,
     // and whether the URLs handed back may be shared between callers at a CDN edge.
     // Reading it once keeps those two answers from ever disagreeing.
-    const isPublic = room.room_type === 'public';
+    const isPublic = room.room_type === 'public' || room.room_type === 'showcase';
     let hasAccess = isPublic;
 
     if (!hasAccess && clerkId) {
@@ -110,10 +112,10 @@ router.get('/:nanoid/recording/meta', optionalAuth, async (req, res, next) => {
       return;
     }
 
-    // Same access check as segments
+    // Same access check as segments — published showcases replay anonymously.
     const reqAny = req as unknown as Record<string, unknown>;
     const clerkId = (reqAny.user as { sub?: string })?.sub ?? null;
-    let hasAccess = room.room_type === 'public';
+    let hasAccess = room.room_type === 'public' || room.room_type === 'showcase';
     if (!hasAccess && clerkId) {
       const dbUserId = await resolveDbUserId(clerkId);
       if (dbUserId) {

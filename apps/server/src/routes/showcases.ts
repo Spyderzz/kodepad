@@ -39,6 +39,10 @@ router.post(
       const clerkId = (reqAny.user as { sub?: string })?.sub;
 
       const dbUserId = await resolveDbUserId(clerkId ?? '');
+      if (!clerkId) {
+        res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Authentication required' } });
+        return;
+      }
       if (!dbUserId) {
         res.status(404).json({ success: false, error: { code: 'USER_NOT_FOUND', message: 'User not found' } });
         return;
@@ -90,6 +94,10 @@ router.patch(
       const clerkId = (reqAny.user as { sub?: string })?.sub;
 
       const dbUserId = await resolveDbUserId(clerkId ?? '');
+      if (!clerkId) {
+        res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Authentication required' } });
+        return;
+      }
       if (!dbUserId) {
         res.status(404).json({ success: false, error: { code: 'USER_NOT_FOUND', message: 'User not found' } });
         return;
@@ -178,6 +186,10 @@ router.post(
       const reqAny = req as unknown as Record<string, unknown>;
       const clerkId = (reqAny.user as { sub?: string })?.sub;
       const dbUserId = await resolveDbUserId(clerkId ?? '');
+      if (!clerkId) {
+        res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Authentication required' } });
+        return;
+      }
 
       if (!dbUserId) {
         res.status(404).json({ success: false, error: { code: 'USER_NOT_FOUND', message: 'User not found' } });
@@ -241,6 +253,10 @@ router.delete(
       const reqAny = req as unknown as Record<string, unknown>;
       const clerkId = (reqAny.user as { sub?: string })?.sub;
       const dbUserId = await resolveDbUserId(clerkId ?? '');
+      if (!clerkId) {
+        res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Authentication required' } });
+        return;
+      }
       const annotationId = req.params.id as string;
 
       if (!dbUserId) {

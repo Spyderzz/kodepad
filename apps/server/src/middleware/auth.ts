@@ -89,7 +89,8 @@ export function requireAuth(req: Request, _res: Response, next: NextFunction): v
     | undefined;
 
   if (!user?.sub) {
-    throw new AppError(401, 'UNAUTHORIZED', 'Authentication required');
+    next(new AppError(401, 'UNAUTHORIZED', 'Authentication required'));
+    return;
   }
 
   next();
@@ -115,15 +116,18 @@ export function requireAdmin(req: Request, _res: Response, next: NextFunction): 
     | undefined;
 
   if (!user?.sub) {
-    throw new AppError(401, 'UNAUTHORIZED', 'Authentication required');
+    next(new AppError(401, 'UNAUTHORIZED', 'Authentication required'));
+    return;
   }
 
   if (config.admin.clerk_ids.length === 0) {
-    throw new AppError(403, 'FORBIDDEN', 'No admin users configured');
+    next(new AppError(403, 'FORBIDDEN', 'No admin users configured'));
+    return;
   }
 
   if (!config.admin.clerk_ids.includes(user.sub)) {
-    throw new AppError(403, 'FORBIDDEN', 'Admin access required');
+    next(new AppError(403, 'FORBIDDEN', 'Admin access required'));
+    return;
   }
 
   next();
