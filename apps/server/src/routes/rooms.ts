@@ -379,7 +379,6 @@ router.get('/:nanoid', optionalAuth, async (req, res, next) => {
         return;
       }
     }
-
     res.json({
       success: true,
       data: {
