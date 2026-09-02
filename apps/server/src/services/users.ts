@@ -7,15 +7,40 @@
 import { supabase } from './supabase.js';
 import { logger } from '../lib/logger.js';
 
+/** The subset of the user row callers need after a cascade delete. */
+export interface DeletedUserRow {
+  id: string;
+  email: string | null;
+  username: string | null;
+  display_name: string | null;
+  created_at: string;
+}
+
+/**
+ * Thrown when a persistence step of the cascade fails. The Clerk webhook maps
+ * this to HTTP 500 so Svix redelivers — a transient DB failure must not strand
+ * the `user.deleted` event with orphaned rooms left behind.
+ */
+export class UserCascadeError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'UserCascadeError';
+  }
+}
+
 /**
  * Soft-delete a user row and cascade-clean up their owned rooms, invites and
- * memberships. Best-effort by design: the user row soft-delete is the
- * authoritative step; the cleanup runs afterward and failures are logged but
- * never allowed to fail the caller (account deletion must still succeed).
+ * memberships.
  *
- * @returns the resolved user row (with id), or null if the clerk id is missing.
+ * Persistence failures throw `UserCascadeError` so webhook delivery can retry;
+ * the *cascade cleanup* after a successful soft-delete stays best-effort
+ * (logged, never thrown) because the user row is already deleted by then —
+ * failing the whole request would only cause a duplicate deletion attempt.
+ *
+ * @returns the deleted user's row, or null when no user matches the clerk id
+ *          (already deleted, or never synced).
  */
-export async function cascadeDeleteUser(clerkId: string): Promise<{ id: string; email: string | null; username: string | null; display_name: string | null; created_at: string } | null> {
+export async function cascadeDeleteUser(clerkId: string): Promise<DeletedUserRow | null> {
   if (!clerkId) return null;
 
   const { data: user, error: fetchError } = await supabase
@@ -25,26 +50,28 @@ export async function cascadeDeleteUser(clerkId: string): Promise<{ id: string; 
     .maybeSingle();
 
   if (fetchError) {
-    logger.error('Failed to fetch user for cascade delete', { error: fetchError.message, clerkId });
-    return null;
+    throw new UserCascadeError(`user fetch failed: ${fetchError.message}`);
   }
   if (!user) return null;
 
   // Fetch owned rooms before closing them so the export can include them.
-  const { data: rooms } = await supabase
+  const { data: rooms, error: roomsError } = await supabase
     .from('rooms')
     .select('id, nanoid, title, created_at')
     .eq('owner_id', user.id);
 
-  // Soft-delete the user
+  if (roomsError) {
+    throw new UserCascadeError(`owned-rooms fetch failed: ${roomsError.message}`);
+  }
+
+  // Soft-delete the user — the authoritative step.
   const { error: deleteError } = await supabase
     .from('users')
     .update({ deleted_at: new Date().toISOString() })
     .eq('clerk_id', clerkId);
 
   if (deleteError) {
-    logger.error('Failed to soft-delete user', { error: deleteError.message, clerkId });
-    return null;
+    throw new UserCascadeError(`user soft-delete failed: ${deleteError.message}`);
   }
 
   // Cascade cleanup: close owned rooms, revoke invites, remove memberships.

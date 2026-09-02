@@ -74,14 +74,11 @@ export async function publishUserEjection(roomNanoid: string, userId: string): P
 
 export async function checkRedisConnection(): Promise<boolean> {
   try {
-    if (redis.status === 'ready') {
-      const pong = await redis.ping();
-      return pong === 'PONG';
-    }
-    // `connect()` throws "Redis is already connecting" if the client is mid-handshake,
-    // so only kick off a connect when it's idle/ended. A 'connecting'|'wait' client
-    // is already on its way to ready and we can just wait for the ping below.
-    if (redis.status === 'connecting' || redis.status === 'wait' || redis.status === 'end' || redis.status === 'idle') {
+    // Only (re)connect when the client is truly down ('close' = never connected
+    // or ended). Calling connect() on a 'connecting'/'wait' client can throw
+    // "Redis is already connecting" in some ioredis versions, so a mid-handshake
+    // client is left alone and the ping below waits for it to become ready.
+    if (redis.status === 'close') {
       await redis.connect();
     }
     const pong = await redis.ping();

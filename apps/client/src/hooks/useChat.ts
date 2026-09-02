@@ -112,7 +112,6 @@ export function useChat({ nanoid }: UseChatOptions): UseChatReturn {
 
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
-      intentRef.current = false;
 
       ws.onopen = () => {
         if (!cancelled) {

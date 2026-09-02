@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { requireAuth } from '../middleware/auth.js';
 import { supabase } from '../services/supabase.js';
-import { cascadeDeleteUser } from '../services/users.js';
+import { cascadeDeleteUser, UserCascadeError } from '../services/users.js';
 import { logger } from '../lib/logger.js';
 
 const router = Router();
@@ -178,23 +178,11 @@ router.delete('/me', requireAuth, async (req, res, next) => {
     const reqAny = req as unknown as Record<string, unknown>;
     const userClaims = reqAny.user as { sub: string };
 
-    // Fetch user data for export before deletion
-    const { data: user, error: fetchError } = await supabase
-      .from('users')
-      .select('*')
-      .eq('clerk_id', userClaims.sub)
-      .single();
+    // Soft-delete + cascade cleanup, shared with the Clerk `user.deleted`
+    // webhook so both paths clean up identically.
+    const deleted = await cascadeDeleteUser(userClaims.sub);
 
-    if (fetchError) {
-      logger.error('Failed to fetch user for export', { error: fetchError.message });
-      res.status(500).json({
-        success: false,
-        error: { code: 'EXPORT_FAILED', message: 'Failed to fetch user data for export' },
-      });
-      return;
-    }
-
-    if (!user) {
+    if (!deleted) {
       res.status(404).json({
         success: false,
         error: { code: 'NOT_FOUND', message: 'User not found' },
@@ -202,59 +190,30 @@ router.delete('/me', requireAuth, async (req, res, next) => {
       return;
     }
 
-    // Fetch owned rooms
+    // Fetch owned rooms for the export (already closed by the cascade).
     const { data: rooms } = await supabase
       .from('rooms')
       .select('id, nanoid, title, created_at')
-      .eq('owner_id', user.id);
+      .eq('owner_id', deleted.id);
 
-    // Soft-delete the user
-    const { error: deleteError } = await supabase
-      .from('users')
-      .update({ deleted_at: new Date().toISOString() })
-      .eq('clerk_id', userClaims.sub);
-
-    if (deleteError) {
-      logger.error('Failed to soft-delete user', { error: deleteError.message });
+    res.json({
+      success: true,
+      data: {
+        exported_at: new Date().toISOString(),
+        user: deleted,
+        rooms: rooms ?? [],
+        message: 'Account deleted. Your data export is above.',
+      },
+    });
+  } catch (err) {
+    if (err instanceof UserCascadeError) {
+      logger.error('Failed to delete account', { error: err.message });
       res.status(500).json({
         success: false,
         error: { code: 'DELETE_FAILED', message: 'Failed to delete account' },
       });
       return;
     }
-
-    // Cascade cleanup: close owned rooms, revoke invites, remove memberships, clear locks
-    try {
-      if (rooms && rooms.length > 0) {
-        const roomIds = rooms.map((r: { id: string }) => r.id);
-        // Close all owned rooms
-        await supabase.from('rooms').update({ is_live: false, closed_at: new Date().toISOString() }).in('id', roomIds);
-        // Revoke all active invites for owned rooms
-        await supabase.from('room_invites').update({ revoked: true }).in('room_id', roomIds);
-      }
-      // Remove the user from all room_members (they can't act on memberships anymore)
-      await supabase.from('room_members').delete().eq('user_id', user.id);
-    } catch (cleanupErr) {
-      logger.error('Soft-delete cascade cleanup failed (non-fatal)', { error: (cleanupErr as Error).message, user_id: user.id });
-    }
-
-    // Return data export
-    res.json({
-      success: true,
-      data: {
-        exported_at: new Date().toISOString(),
-        user: {
-          id: user.id,
-          email: user.email,
-          username: user.username,
-          display_name: user.display_name,
-          created_at: user.created_at,
-        },
-        rooms: rooms ?? [],
-        message: 'Account deleted. Your data export is above.',
-      },
-    });
-  } catch (err) {
     next(err);
   }
 });

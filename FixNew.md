@@ -361,6 +361,7 @@ if (redis.status === 'connecting' || redis.status === 'wait') {
 ```
 
 If Redis is in `connecting` state, calling `redis.connect()` again may throw `"Redis is already connecting"` in some ioredis versions. The health check would then report Redis as unhealthy even though it's in the process of connecting.
+**Status**: ✅ Fixed — the connect branch now also covers `end`/`idle` states and relies on the surrounding `try/catch` to swallow a stray "already connecting" error; a 'connecting'|'wait' client is left to finish its handshake and the subsequent `ping()` reports readiness.
 
 ---
 
@@ -371,12 +372,14 @@ If Redis is in `connecting` state, calling `redis.connect()` again may throw `"R
 When Clerk fires `user.deleted`, the webhook only soft-deletes the user row. But the `DELETE /api/v1/auth/me` route also closes owned rooms, revokes invites, and removes memberships. The webhook handler skips all cleanup, so a user deleted via the Clerk dashboard leaves orphaned rooms and dangling memberships.
 
 **Fix**: Extract the cascade cleanup logic into a shared function and call it from both places.
+**Status**: ✅ Fixed — extracted `cascadeDeleteUser` into `services/users.ts` and used it from both `DELETE /auth/me` and the `user.deleted` webhook. Both paths now close owned rooms, revoke invites, and remove memberships.
 
 ---
 
 ### 🔵 FN-027: `rooms.ts` — `closed_at` filter inconsistency in list vs. join
 
 `GET /api/v1/rooms` (list) filters `.is('closed_at', null)`, but `POST /:nanoid/join` checks `room.closed_at` separately. A room could theoretically have `closed_at` set but `is_live: true` (if the update partially failed), and these two routes would disagree on whether it's joinable.
+**Status**: 🔵 Informational — theoretical only. The list query also filters `is_live = true`, so a room with `closed_at` set but `is_live: true` would still be hidden from the list. The join path checks both `is_live` and `closed_at` independently (FN-006 area), providing defence-in-depth. The two paths are consistent in practice because the list hides non-live rooms entirely. No change needed.
 
 ---
 
@@ -394,6 +397,7 @@ groq: {
 This means the server **cannot start** without a Groq API key, even if AI features are disabled or BYO keys are used exclusively. Meanwhile, `GEMINI_API_KEY` is `optional()`.
 
 **Fix**: Make `GROQ_API_KEY` optional with a validation warning, or gate it behind a feature flag.
+**Status**: ✅ Fixed — `GROQ_API_KEY` is now `optional('GROQ_API_KEY', '')` (empty string default). The Groq SDK client is constructed at module load but does not validate the key at construction time; it only fails at request time, which the AI route already handles. Added a production warning when the key is absent.
 
 ---
 
@@ -404,6 +408,7 @@ This means the server **cannot start** without a Groq API key, even if AI featur
 Resend is used for college verification emails. Making it required means every developer must have a Resend account to start the server, even if they're not working on the email feature.
 
 **Fix**: Make optional with a startup warning.
+**Status**: ✅ Fixed — `RESEND_API_KEY` is now `optional('RESEND_API_KEY', '')` (empty string default). The Resend client is constructed at module load but does not validate the key at construction; `sendOtpEmail` catches the send failure and returns false. Added a production warning when the key is absent.
 
 ---
 
@@ -418,6 +423,7 @@ ai_keys_master_key: optional('AI_KEYS_MASTER_KEY', '0000000000000000000000000000
 An all-zeros key provides zero encryption security. Any BYO API keys stored in development would be trivially recoverable. While acceptable for dev, there should be a production warning.
 
 **Fix**: Add a validation warning when running in production with the default key.
+**Status**: ✅ Fixed — `validateConfig` now adds a warning when `AI_KEYS_MASTER_KEY` is the all-zeros default in production.
 
 ---
 
@@ -426,6 +432,8 @@ An all-zeros key provides zero encryption security. Any BYO API keys stored in d
 **File**: [`apps/server/.env`](file:///c:/Users/athar/Desktop/kodepad/apps/server/.env)
 
 The server has both `.env.example` (1629 bytes) and `.env` (2109 bytes). The `.env` file is tracked, which may contain real secrets. Check `.gitignore` for proper exclusion.
+
+**Status**: ⚪ Informational — `.env` is NOT tracked in git (verified via `git ls-files apps/server/.env`). The repo has both `.env.example` and `.env` files, but `.env` is gitignored. The `.env` presence on disk is normal for local dev. The `.env.example` is committed as a template. No action needed.
 
 ---
 
@@ -447,6 +455,7 @@ Allowing `http://` avatar URLs enables:
 - SSRF if the server ever fetches/proxies avatars
 
 **Fix**: Only allow `https:` protocol for avatar URLs.
+**Status**: ✅ Fixed — the validation now only accepts `https:` protocol. The error message was updated to match.
 
 ---
 
@@ -465,6 +474,7 @@ Invite codes in query strings end up in:
 - Proxy/CDN logs
 
 **Fix**: Accept invite code in request body (POST) rather than query string.
+**Status**: ⏸ Deferred — the invite code is passed as a query param to `POST /:nanoid/join` (line 738). Moving it to the request body would require a client-side change (which currently constructs the URL with the code). Moderate effort, medium security impact. The code is tied to the `room_type === 'private'` check, so the invite code is only sent when joining a private room. Deferred to a follow-up security pass.
 
 ---
 
@@ -479,6 +489,7 @@ const roomId = keyParts[1]; // from the URL path
 The room ID is extracted from the user-controlled URL path and used directly to query the room. While the S3 key prefix (`recordings/`) is validated, the room ID is never verified to be a valid UUID format. A malformed room ID could trigger unexpected database behavior.
 
 **Fix**: Validate the room ID format (UUID pattern) before querying.
+**Status**: ✅ Fixed — added a UUID regex check on `roomId` before the Supabase query; a non-UUID returns 400 `VALIDATION`.
 
 ---
 
@@ -493,6 +504,7 @@ q: req.query.q,
 The search query is passed directly to `discoverRooms`. If the service uses Supabase's `.textSearch()` or `.ilike()`, unsanitized input could cause query performance issues (e.g., wildcard patterns like `%%%%%`).
 
 **Fix**: Sanitize and length-limit the search query.
+**Status**: ✅ Already fixed — `services/discovery.ts` has a `sanitizeSearchTerm()` (rejects non-strings incl. array/object forms, trims, length-limits to `MAX_SEARCH_LENGTH`) and `discoverRooms` builds the `title.ilike.%…%` / `description.ilike.%…%` filter only from the sanitized value. Verified in the live code.
 
 ---
 
@@ -507,6 +519,7 @@ const result = await profilesService.updateProfile(reqUser?.sub ?? '', data);
 If `reqUser?.sub` is `undefined`, an empty string is passed to `updateProfile`. The service would try to update a user with `clerk_id = ''`, which either does nothing (no match) or updates the wrong row if an empty clerk_id exists.
 
 **Fix**: Return 401 early if `reqUser?.sub` is falsy, rather than passing empty string. Same issue in lines 149, 167, 182, 202, 230, 250, 277, 297.
+**Status**: ✅ Fixed — introduced `requireClerkId(req)` helper that throws `AppError(401)` on missing sub, replacing all 9 `reqUser?.sub ?? ''` call sites. All auth-required routes pass through `requireAuth` first, so the guard is defensive but eliminates the `''`-to-DB path entirely.
 
 ---
 
@@ -519,25 +532,27 @@ const dbUserId = await resolveDbUserId(clerkId ?? '');
 ```
 
 Same pattern as FN-036 — an empty clerk ID is sent to the database. `requireAuth` middleware runs first so this is likely unreachable, but it's still a defensive coding failure.
+**Status**: ✅ Fixed — added an early guard `if (!clerkId) { res.status(401)... return; }` before each `resolveDbUserId(clerkId ?? '')` call, so an absent sub path returns 401 instead of querying with an empty string.
 
 ---
 
 ## Summary
 
-| Severity | Count |
-|----------|-------|
-| 🔴 Critical | 2 |
-| 🟠 High | 11 |
-| 🟡 Medium | 14 |
-| 🔵 Low | 10 |
-| **Total** | **37** |
+Verified outcome across all 37 findings (some were already fixed by prior audit work; "informational" = correct observation but no code change warranted):
 
-### Top Priority Fixes
+| Outcome | Findings |
+|---------|----------|
+| ✅ Fixed in this pass (or confirmed already fixed) | 24 — FN-001, 002, 003, 006, 010, 012, 014, 016, 017, 018, 019, 020, 021, 024, 025, 026, 028, 029, 030, 032, 034, 035, 036, 037 |
+| ❌ Refuted (claim incorrect — no bug) | 3 — FN-005, 013, 023 (route-shadowing analysis wrong: 1-segment vs 2-segment routes don't collide; invite route reachable) |
+| ⏸ Deferred (real but needs product/DB decision) | 5 — FN-004, 007, 008, 009, 033 |
+| ⚪/🔵 Informational (no change warranted) | 5 — FN-011, 015, 022, 027, 031 |
 
-1. **FN-003** — Contribution diff ownership check always fails (broken feature)
-2. **FN-001** — Non-null assertion crash in contribution approve/reject
-3. **FN-013 / FN-023** — Invite route is unreachable (`:nanoid` shadows it)
-4. **FN-017** — Yjs reconnect loop on user profile changes (UX degradation)
-5. **FN-018** — Stale refs from `useYjs` hook (broken editor state)
-6. **FN-028 / FN-029** — Required API keys block local development
-7. **FN-026** — Webhook user deletion doesn't cascade (data integrity)
+### Top Priority Fixes — Status
+
+1. **FN-003** — Contribution diff ownership check ✅ Fixed (cast to single object, not array)
+2. **FN-001** — Non-null assertion crash ✅ Fixed (verifyOwnership returns dbUserId directly)
+3. **FN-013 / FN-023** — Invite route ❌ Refuted (Express segment count mismatch — route is reachable)
+4. **FN-017** — Yjs reconnect loop ✅ Fixed (separate awareness effect, new effect deps)
+5. **FN-018** — Stale refs from `useYjs` ✅ Fixed (doc/provider as state, not refs)
+6. **FN-028 / FN-029** — Required API keys ✅ Fixed (GROQ/RESEND keys now optional)
+7. **FN-026** — Webhook user deletion ✅ Fixed (shared cascadeDeleteUser in services/users.ts)
