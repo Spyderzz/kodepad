@@ -3688,7 +3688,7 @@ kodepad/
 | `PORT` | `lib/config.ts` | HTTP/WS server listening port | `3001` (Optional) | Internal Server |
 | `NODE_ENV` | `lib/config.ts` | Environment mode (`development`, `production`, `test`) | `'development'` | Universal |
 | `CLIENT_ORIGIN` | `lib/config.ts` | Allowed CORS origin URL for client SPA | `'http://localhost:5173'` | Public / Server |
-| `TRUST_PROXY` | `lib/config.ts` | Express reverse-proxy trust depth (0–2) | `0` | Internal Server |
+| `TRUST_PROXY` | `lib/config.ts` | Express reverse-proxy trust depth (0 for local, 1 for Render/Droplet reverse proxy) | `0` | Internal Server |
 | `RATE_LIMIT_GLOBAL` | `lib/config.ts` | General API rate limit (requests/min) | `300` | Internal Server |
 | `RATE_LIMIT_SENSITIVE` | `lib/config.ts` | Sensitive endpoint rate limit (OTP, auth) | `10` | Internal Server |
 | `RATE_LIMIT_PROXY` | `lib/config.ts` | Media/Spaces proxy rate limit | `120` | Internal Server |
@@ -3703,7 +3703,7 @@ kodepad/
 | `SUPABASE_READ_URL` | `lib/config.ts` | Optional Supabase read replica HTTP URL | `SUPABASE_URL` | Secret (Server Only) |
 | `DATABASE_POOL_URL` | `lib/config.ts` | Direct Postgres connection string (PgBouncer) | `''` (Optional) | Secret (Server Only) |
 | `DATABASE_POOL_MAX` | `lib/config.ts` | Direct Postgres connection pool ceiling | `10` | Internal Server |
-| `REDIS_URL` | `lib/config.ts` | Redis connection URL | `'redis://localhost:6379'` | Secret (Server Only) |
+| `REDIS_URL` | `lib/config.ts` | Redis connection URL (`rediss://...` with TLS for Upstash) | `'redis://localhost:6379'` | Secret (Server Only) |
 | `SENTRY_DSN` | `lib/config.ts` | Sentry DSN endpoint URL | `''` (Optional) | Public / Server |
 | `NEW_RELIC_LICENSE_KEY` | `newrelic.cjs` | New Relic APM account license key | `''` (Optional) | Secret (Server Only) |
 | `JUDGE0_URL` | `lib/config.ts` | Self-hosted Judge0 CE API base URL | `'http://localhost:2358'` | Internal Server |
@@ -3782,14 +3782,15 @@ Triggered on pushes to `main`/`master` (production) and pull requests (preview):
     "installCommand": "npm install",
     "cleanUrls": true,
     "rewrites": [
+      { "source": "/api/:path*", "destination": "https://<your-backend-host>/api/:path*" },
       { "source": "/(.*)", "destination": "/index.html" }
     ]
   }
   ```
 
-- **Client SPA Routing:** SPA rewrites (`/(.*)` → `/index.html`) ensure deep links (e.g., `/room/:id`, `/profile`, `/signin`, `/signup`) do not return HTTP 404 on browser refresh.
+- **Client SPA Routing & API Reverse Proxy:** The `/api/:path*` rewrite routes REST calls transparently to the persistent backend (Render / VPS) avoiding cross-origin cookies or CORS complications, while SPA rewrites (`/(.*)` → `/index.html`) ensure deep links (e.g., `/room/:id`, `/profile`, `/signin`, `/signup`) do not return HTTP 404 on browser refresh.
 - **Client-Level Fallback (`apps/client/vercel.json`):** Supplies fallback rewrite rules when Vercel's Root Directory setting is pointed directly to `apps/client`.
-- **Decoupled Real-time WebSocket Routing (`VITE_WS_URL`):** Client hooks (`useYjs.ts`, `useChat.ts`, `useChallengeYjs.ts`) dynamically route WebSocket connections to `import.meta.env.VITE_WS_URL` when provided (e.g., `wss://api.ar07xd.com` or `wss://kodepad-server.up.railway.app`), falling back to the browser window origin in unified setups.
+- **Decoupled Real-time WebSocket Routing (`VITE_WS_URL`):** Client hooks (`useYjs.ts`, `useChat.ts`, `useChallengeYjs.ts`) dynamically route WebSocket connections to `import.meta.env.VITE_WS_URL` when provided (e.g., `wss://api.ar07xd.com` or `wss://kodepad-server.onrender.com`), falling back to the browser window origin in unified setups.
 
 #### Vercel Dashboard Monorepo Setup (Importing `client`)
 
@@ -3800,8 +3801,39 @@ When importing the `Spyderzz/kodepad` repository in the Vercel dashboard:
 3. Set **Root Directory** to `apps/client` (keep "Include source files outside of the Root Directory" checked).
 4. Configure **Environment Variables**:
    - `VITE_CLERK_PUBLISHABLE_KEY`: Clerk authentication key (`pk_live_...` or `pk_test_...`).
-   - `VITE_WS_URL`: Persistent WebSocket server address (e.g. `wss://api.ar07xd.com`).
+   - `VITE_WS_URL`: Persistent WebSocket server address (e.g. `wss://kodepad-server.onrender.com` or `wss://api.ar07xd.com`).
 5. **Custom Domain (`ar07xd.com`):** Under Project Settings → Domains, bind `ar07xd.com` with DNS records (`A` record pointing to `76.76.21.21`, `CNAME` for `www` pointing to `cname.vercel-dns.com`).
+
+---
+
+### Production Backend Deployment Pipeline (Render — PaaS / Free Tier)
+
+1. **Architecture & Service Model:** Hosted as a persistent Render Web Service (Node.js runtime) supporting long-lived WebSocket connections (`ws` / `y-websocket` CRDT synchronization) and Express HTTP REST endpoints.
+2. **Monorepo Settings:**
+   - **Root Directory:** Empty / `.` (must build from the repository root to resolve monorepo dependency `@kodepad/shared`).
+   - **Runtime:** `Node`
+   - **Build Command:**
+
+     ```bash
+     npm install --include=dev && npm run build -w packages/shared && npm run build -w apps/server
+     ```
+
+     > **Build Flag Note (`--include=dev`):** When `NODE_ENV=production` is set in the environment, npm skips `devDependencies` by default. Passing `--include=dev` is mandatory to guarantee `@types/express`, `@types/cors`, `@types/ws`, and `typescript` are installed so `tsc` compilation succeeds without declaration errors.
+   - **Start Command:** `npm run start -w apps/server`
+   - **Health Check Path:** `/api/v1/health` (actively tests Supabase connectivity, Redis ping, and PgBouncer pool status).
+3. **Build Isolation (`apps/server/tsconfig.json`):**
+   `apps/server/tsconfig.json` explicitly excludes test suites (`"exclude": ["src/__tests__", "**/*.test.ts"]`), ensuring Vitest test files are never compiled into the production `./dist` distribution bundle.
+4. **Environment Variables on Render:**
+   - `NODE_VERSION`: `22` (forces Node.js 22 LTS to satisfy `engines: { "node": ">=22.0.0" }`).
+   - `NODE_ENV`: `production`
+   - `TRUST_PROXY`: `1` (ensures Express rate limiting evaluates actual client IPs behind Render's reverse proxy).
+   - `CLIENT_ORIGIN`: Allowed Vercel origins (e.g. `https://ar07xd.vercel.app,https://ar07xd.com`).
+   - `REDIS_URL`: Managed Redis URL with TLS enabled (`rediss://default:<password>@<host>.upstash.io:6379`). Note the protocol prefix `rediss://` (double `s`) required by `ioredis` for TLS negotiation on Upstash.
+   - `CLERK_SECRET_KEY`, `CLERK_PUBLISHABLE_KEY`: Clerk authentication keys.
+   - `CLERK_WEBHOOK_SECRET`: Svix signing secret (`whsec_...`) matching the Clerk webhook endpoint (`https://<service>.onrender.com/api/v1/webhooks/clerk`).
+   - `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`: Supabase database credentials.
+5. **Cold-Start Mitigation (Keep-Alive Ping):**
+   Render free tier instances spin down after 15 minutes of inactivity. To prevent cold-boot delays (~30–50s) for real-time collaborative sessions, an external scheduler (e.g., [Cron-job.org](https://cron-job.org) or [UptimeRobot](https://uptimerobot.com)) executes a periodic `GET` request every 10 minutes to `https://<service>.onrender.com/api/v1/health`.
 
 ---
 

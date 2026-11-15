@@ -13,7 +13,8 @@ export const redis = new Redis(config.redis.url, {
 
 // Dedicated Redis subscriber client for pub/sub events (like user ejection)
 export const redisSubscriber = new Redis(config.redis.url, {
-  maxRetriesPerRequest: 3,
+  maxRetriesPerRequest: null,
+  enableReadyCheck: false,
   retryStrategy(times) {
     if (times > 5) return null;
     return Math.min(times * 200, 3000);
@@ -35,13 +36,14 @@ redisSubscriber.on('error', (err) => {
 
 redisSubscriber.on('connect', () => {
   logger.info('Connected to Redis Subscriber');
-  redisSubscriber.subscribe('room:eject_user', (err) => {
-    if (err) {
-      logger.error('Failed to subscribe to room:eject_user', { error: err.message });
-    } else {
-      logger.info('Subscribed to room:eject_user channel');
-    }
-  });
+});
+
+redisSubscriber.subscribe('room:eject_user', (err) => {
+  if (err) {
+    logger.error('Failed to subscribe to room:eject_user', { error: err.message });
+  } else {
+    logger.info('Subscribed to room:eject_user channel');
+  }
 });
 
 redisSubscriber.on('message', (channel, message) => {
