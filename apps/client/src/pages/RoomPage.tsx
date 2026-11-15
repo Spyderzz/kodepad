@@ -17,6 +17,7 @@ import { ChatPanel } from '../components/chat/ChatPanel';
 import { ContributionPanel } from '../components/room/ContributionPanel';
 import { AIPanel } from '../components/ai/AIPanel';
 import { GitHubImport } from '../components/room/GitHubImport';
+import { RoomSettingsPanel } from '../components/room/RoomSettingsPanel';
 import { CreateShowcaseModal } from '../components/showcase/CreateShowcaseModal';
 import { executeCode } from '../services/execute';
 
@@ -38,7 +39,7 @@ function RoomPageSkeleton() {
         <div className="skeleton mb-3 h-9 w-full" />
         <div className="skeleton h-[calc(100%-3rem)]" />
       </div>
-      <div className="w-80 border-l border-surface-800/60 bg-surface-950 p-4">
+      <div className="w-80 border-l border-surface-800 bg-surface-950 p-4">
         <div className="skeleton mb-4 h-9 w-full" />
         <div className="space-y-3">
           {Array.from({ length: 5 }).map((_, i) => (
@@ -386,18 +387,11 @@ export default function RoomPage() {
             />
           )}
           {sidebarTab === 'settings' && (
-            <div className="flex-1 overflow-y-auto space-y-3 p-3">
-              <GitHubImport nanoid={nanoid} />
-              <button
-                onClick={() => setShowCreateShowcase(true)}
-                className="w-full rounded-xl bg-surface-800/80 px-3 py-2 text-xs font-medium text-surface-300 hover:bg-surface-700/80 hover:text-white transition-colors"
-              >
-                📼 Publish recording as Showcase
-              </button>
-              <p className="text-[10px] text-surface-600 text-center">
-                Room settings coming soon
-              </p>
-            </div>
+            <RoomSettingsPanel
+              roomNanoid={nanoid}
+              isOwner={userRole === 'owner' || !isSpectator}
+              onOpenShowcaseModal={() => setShowCreateShowcase(true)}
+            />
           )}
         </div>
       </div>

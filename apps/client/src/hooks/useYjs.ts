@@ -64,7 +64,9 @@ export function useYjs({ nanoid }: UseYjsOptions): UseYjsReturn {
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const host = window.location.hostname;
       const port = import.meta.env.DEV ? '3001' : (window.location.port ? window.location.port : '');
-      const wsUrl = `${protocol}//${host}${port ? `:${port}` : ''}/ws/room/${nanoid}`;
+      const defaultWsBase = `${protocol}//${host}${port ? `:${port}` : ''}`;
+      const wsBase = (import.meta.env.VITE_WS_URL || defaultWsBase).replace(/\/$/, '');
+      const wsUrl = `${wsBase}/ws/room/${nanoid}`;
 
       // Create Yjs document
       const yDoc = new Y.Doc();

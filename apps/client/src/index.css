@@ -5,39 +5,39 @@
    ===================================================================
    Brand:     Collaborative coding platform
    Register:  Product (tool, editor, collaboration)
-   Palette:   Dark OLED mode — deep navy-slate base, emerald-teal accent
+   Palette:   Dark mode — true neutral base, cool blue brand
    Typography: Inter (UI) · JetBrains Mono (code)
    =================================================================== */
 
 /* ─── Theme Tokens ─────────────────────────────────────────────── */
 
 @theme {
-  /* Brand — emerald-teal collaboration accent */
-  --color-brand-50: #ecfdf5;
-  --color-brand-100: #d1fae5;
-  --color-brand-200: #a7f3d0;
-  --color-brand-300: #6ee7b7;
-  --color-brand-400: #34d399;
-  --color-brand-500: #10b981;
-  --color-brand-600: #059669;
-  --color-brand-700: #047857;
-  --color-brand-800: #065f46;
-  --color-brand-900: #064e3b;
-  --color-brand-950: #022c22;
+  /* Brand — cool blue */
+  --color-brand-50: #eff6ff;
+  --color-brand-100: #dbeafe;
+  --color-brand-200: #bfdbfe;
+  --color-brand-300: #93c5fd;
+  --color-brand-400: #60a5fa;
+  --color-brand-500: #3b82f6;
+  --color-brand-600: #2563eb;
+  --color-brand-700: #1d4ed8;
+  --color-brand-800: #1e40af;
+  --color-brand-900: #1e3a8a;
+  --color-brand-950: #172554;
 
-  /* Surface — cool navy-slate stepped scale */
-  --color-surface-50: #f0f3f9;
-  --color-surface-100: #dae0ea;
-  --color-surface-200: #b5c0d4;
-  --color-surface-300: #8a9bb8;
-  --color-surface-400: #64748b;
-  --color-surface-500: #4b5a73;
-  --color-surface-600: #364153;
-  --color-surface-700: #283141;
-  --color-surface-800: #1a2133;
-  --color-surface-850: #141b2b;
-  --color-surface-900: #0e1320;
-  --color-surface-950: #080c14;
+  /* Surface — true neutral grays */
+  --color-surface-50: #fafafa;
+  --color-surface-100: #f5f5f5;
+  --color-surface-200: #e5e5e5;
+  --color-surface-300: #d4d4d4;
+  --color-surface-400: #a3a3a3;
+  --color-surface-500: #737373;
+  --color-surface-600: #525252;
+  --color-surface-700: #404040;
+  --color-surface-800: #262626;
+  --color-surface-850: #1f1f1f;
+  --color-surface-900: #171717;
+  --color-surface-950: #0a0a0a;
 
   /* Accent for code execution — green */
   --color-execute-50: #f0fdf4;
@@ -96,7 +96,7 @@ html, body {
 /* ─── Selection ────────────────────────────────────────────────── */
 
 ::selection {
-  background: rgba(16, 185, 129, 0.25);
+  background: rgba(59, 130, 246, 0.25);
   color: white;
 }
 
@@ -287,3 +287,114 @@ html, body {
     animation: none;
   }
 }
+
+/* ─── Clerk Component Dark Theme & Dev Mode Overrides ─────────── */
+
+.cl-rootBox {
+  width: 100% !important;
+}
+
+.cl-card,
+.cl-cardBox {
+  background-color: var(--color-surface-900, #171717) !important;
+  color: var(--color-surface-100, #f5f5f5) !important;
+  border: 1px solid var(--color-surface-800, #262626) !important;
+  box-shadow: none !important;
+  border-radius: 0.75rem !important;
+}
+
+.cl-headerTitle,
+.cl-modalContent,
+.cl-main {
+  color: #ffffff !important;
+  background-color: transparent !important;
+}
+
+.cl-headerSubtitle,
+.cl-footerActionText,
+.cl-identityPreviewText {
+  color: var(--color-surface-400, #a3a3a3) !important;
+}
+
+.cl-socialButtonsBlockButton {
+  background-color: var(--color-surface-800, #262626) !important;
+  border: 1px solid var(--color-surface-700, #404040) !important;
+  color: #ffffff !important;
+}
+
+.cl-socialButtonsBlockButton:hover {
+  background-color: var(--color-surface-700, #404040) !important;
+}
+
+.cl-socialButtonsBlockButtonText {
+  color: #ffffff !important;
+}
+
+.cl-formFieldInput {
+  background-color: var(--color-surface-800, #262626) !important;
+  border: 1px solid var(--color-surface-700, #404040) !important;
+  color: #ffffff !important;
+}
+
+.cl-formFieldInput:focus {
+  border-color: var(--color-brand-500, #3b82f6) !important;
+  outline: none !important;
+}
+
+.cl-formFieldLabel {
+  color: var(--color-surface-300, #d4d4d4) !important;
+}
+
+.cl-formButtonPrimary {
+  background-color: #ffffff !important;
+  color: #0a0a0a !important;
+  font-weight: 600 !important;
+  box-shadow: none !important;
+}
+
+.cl-formButtonPrimary:hover {
+  background-color: #e5e5e5 !important;
+}
+
+.cl-footerActionLink {
+  color: var(--color-brand-400, #60a5fa) !important;
+}
+
+.cl-footerActionLink:hover {
+  color: var(--color-brand-300, #93c5fd) !important;
+}
+
+.cl-dividerLine {
+  background-color: var(--color-surface-800, #262626) !important;
+}
+
+.cl-dividerText {
+  color: var(--color-surface-500, #737373) !important;
+}
+
+.cl-footer {
+  background-color: transparent !important;
+  border-top: 1px solid var(--color-surface-800, #262626) !important;
+}
+
+.cl-userButtonPopoverCard {
+  background-color: var(--color-surface-900, #171717) !important;
+  border: 1px solid var(--color-surface-800, #262626) !important;
+  box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.5) !important;
+}
+
+/* Hide Clerk development mode badge & footer watermark */
+.cl-devModeBadge,
+.cl-devModeNotice,
+.cl-footerPages,
+.cl-footerPagesLink,
+[data-localization-key*="developmentMode"],
+[class*="devModeBadge"],
+[class*="devModeNotice"],
+[class*="developmentMode"] {
+  display: none !important;
+  visibility: hidden !important;
+  height: 0 !important;
+  overflow: hidden !important;
+}
+

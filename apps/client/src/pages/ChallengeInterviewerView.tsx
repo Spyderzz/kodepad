@@ -223,39 +223,39 @@ export default function ChallengeInterviewerView() {
         </div>
 
         {/* Question bank */}
-        <div className="rounded-2xl border border-surface-800/60 bg-surface-900/60 p-5 mb-6">
+        <div className="rounded-lg border border-surface-800 bg-surface-900 p-5 mb-6">
           <div className="flex items-center justify-between mb-4">
             <h2 className="text-sm font-semibold text-white">Question Bank ({questions.length})</h2>
             <button
               onClick={() => setShowAddQ(!showAddQ)}
-              className="rounded-lg bg-surface-800/80 px-3 py-1.5 text-xs font-medium text-surface-300 hover:bg-surface-700/80 hover:text-white transition-colors"
+              className="rounded-lg bg-surface-800 px-3 py-1.5 text-xs font-medium text-surface-300 hover:bg-surface-700 hover:text-white transition-colors"
             >
               + Add Question
             </button>
           </div>
 
           {showAddQ && (
-            <div className="mb-4 p-4 bg-surface-800/50 rounded-lg space-y-3">
+            <div className="mb-4 p-4 bg-surface-800/80 rounded-lg space-y-3 border border-surface-700">
               <input
                 type="text"
                 value={newQ.title}
                 onChange={(e) => setNewQ({ ...newQ, title: e.target.value })}
                 placeholder="Question title"
-                className="w-full rounded-lg bg-surface-900 border border-surface-700 px-3 py-2 text-sm text-white placeholder:text-surface-500 outline-none focus:border-brand-500/50"
+                className="w-full rounded-lg bg-surface-900 border border-surface-700 px-3 py-2 text-sm text-white placeholder:text-surface-500 outline-none focus:border-brand-500"
               />
               <textarea
                 value={newQ.description}
                 onChange={(e) => setNewQ({ ...newQ, description: e.target.value })}
                 placeholder="Question description (markdown)"
                 rows={4}
-                className="w-full rounded-lg bg-surface-900 border border-surface-700 px-3 py-2 text-sm text-white placeholder:text-surface-500 outline-none focus:border-brand-500/50"
+                className="w-full rounded-lg bg-surface-900 border border-surface-700 px-3 py-2 text-sm text-white placeholder:text-surface-500 outline-none focus:border-brand-500"
               />
               <textarea
                 value={newQ.starter_code}
                 onChange={(e) => setNewQ({ ...newQ, starter_code: e.target.value })}
                 placeholder="Starter code"
                 rows={3}
-                className="w-full font-mono rounded-lg bg-surface-900 border border-surface-700 px-3 py-2 text-xs text-white placeholder:text-surface-500 outline-none focus:border-brand-500/50"
+                className="w-full font-mono rounded-lg bg-surface-900 border border-surface-700 px-3 py-2 text-xs text-white placeholder:text-surface-500 outline-none focus:border-brand-500"
               />
               <div className="flex gap-2">
                 <input
@@ -263,11 +263,11 @@ export default function ChallengeInterviewerView() {
                   value={newQ.time_limit_seconds}
                   onChange={(e) => setNewQ({ ...newQ, time_limit_seconds: parseInt(e.target.value) })}
                   placeholder="Time limit (seconds)"
-                  className="flex-1 rounded-lg bg-surface-900 border border-surface-700 px-3 py-2 text-sm text-white placeholder:text-surface-500 outline-none focus:border-brand-500/50"
+                  className="flex-1 rounded-lg bg-surface-900 border border-surface-700 px-3 py-2 text-sm text-white placeholder:text-surface-500 outline-none focus:border-brand-500"
                 />
                 <button
                   onClick={handleAddQuestion}
-                  className="rounded-lg bg-brand-600 px-4 py-2 text-xs font-medium text-white hover:bg-brand-500"
+                  className="rounded-lg bg-brand-600 px-4 py-2 text-xs font-medium text-white hover:bg-brand-500 transition-colors"
                 >
                   Save
                 </button>
@@ -280,14 +280,14 @@ export default function ChallengeInterviewerView() {
           ) : (
             <div className="space-y-2">
               {questions.map((q, i) => (
-                <div key={q.id} className="flex items-center justify-between p-3 bg-surface-800/50 rounded-lg">
+                <div key={q.id} className="flex items-center justify-between p-3 bg-surface-800 rounded-lg border border-surface-700">
                   <div className="min-w-0">
                     <p className="font-medium text-white truncate">Q{i + 1}: {q.title}</p>
                     <p className="text-xs text-surface-500">{(q.test_cases ?? []).length} test cases</p>
                   </div>
                   <button
                     onClick={() => handleDeleteQuestion(q.id)}
-                    className="px-2 py-1 text-xs text-error bg-error/10 hover:bg-error/20 rounded"
+                    className="px-2 py-1 text-xs text-red-400 bg-red-500/10 hover:bg-red-500/20 rounded transition-colors"
                   >
                     Delete
                   </button>
@@ -301,7 +301,7 @@ export default function ChallengeInterviewerView() {
         <button
           onClick={handleStart}
           disabled={questions.length === 0}
-          className="w-full rounded-xl bg-brand-600 py-3 text-sm font-semibold text-white hover:bg-brand-500 disabled:opacity-40 transition-all"
+          className="w-full rounded-lg bg-brand-600 py-3 text-sm font-medium text-white hover:bg-brand-500 disabled:opacity-40 transition-colors"
         >
           Start Challenge
         </button>
@@ -360,18 +360,18 @@ export default function ChallengeInterviewerView() {
   return (
     <div className="flex h-full flex-col">
       {/* Top bar */}
-      <div className="flex h-12 items-center justify-between border-b border-surface-800/60 bg-surface-950/90 px-4">
+      <div className="flex h-12 items-center justify-between border-b border-surface-800 bg-surface-950 px-4">
         <div className="flex items-center gap-3">
           <h1 className="text-sm font-semibold text-white">{room.title}</h1>
           <span className="text-[10px] text-surface-500">Live — {availableCandidates.length} candidates</span>
         </div>
         <div className="flex items-center gap-4">
-          <span className={`font-mono text-lg tabular-nums ${remaining < 300 ? 'text-error' : 'text-white'}`}>
+          <span className={`font-mono text-lg tabular-nums ${remaining < 300 ? 'text-red-400' : 'text-white'}`}>
             {formatTime(remaining * 1000)}
           </span>
           <button
             onClick={handleEnd}
-            className="rounded-lg bg-error/10 border border-error/20 px-3 py-1.5 text-xs font-medium text-error hover:bg-error/20 transition-colors"
+            className="rounded-lg bg-red-500/10 border border-red-500/20 px-3 py-1.5 text-xs font-medium text-red-400 hover:bg-red-500/20 transition-colors"
           >
             End Challenge
           </button>
@@ -387,18 +387,18 @@ export default function ChallengeInterviewerView() {
       <div className="flex flex-1 overflow-hidden">
         <div className="flex-1 flex flex-col">
           {/* Candidate tab bar */}
-          <div className="flex h-10 border-b border-surface-800/60 bg-surface-950 overflow-x-auto">
+          <div className="flex h-10 border-b border-surface-800 bg-surface-950 overflow-x-auto">
             {availableCandidates.length === 0 ? (
-              <button className="px-4 text-xs text-surface-500">No candidates connected</button>
+              <span className="px-4 py-2.5 text-xs text-surface-500">No candidates connected</span>
             ) : (
               availableCandidates.map((s) => (
                 <button
                   key={s.user_id}
                   onClick={() => setActiveCandidate(s.user_id)}
-                  className={`px-4 flex items-center gap-2 text-[10px] transition-colors ${
+                  className={`px-4 flex items-center gap-2 text-xs transition-colors ${
                     activeCandidate === s.user_id
-                      ? 'text-white bg-surface-900/80 border-b-2 border-brand-500'
-                      : 'text-surface-400 hover:text-white hover:bg-surface-900/40'
+                      ? 'text-white bg-surface-900 border-b-2 border-brand-500'
+                      : 'text-surface-400 hover:text-white hover:bg-surface-900/60'
                   }`}
                 >
                   Candidate {s.user_id.slice(0, 4)}

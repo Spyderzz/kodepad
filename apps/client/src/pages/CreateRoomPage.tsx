@@ -65,11 +65,11 @@ export default function CreateRoomPage() {
   }
 
   return (
-    <div className="flex h-full items-start justify-center overflow-y-auto">
+    <div className="flex h-full items-start justify-center overflow-y-auto bg-surface-950">
       <div className="w-full max-w-lg px-4 pt-10 pb-16">
         {/* Page header */}
         <div className="mb-8">
-          <h1 className="text-2xl font-bold tracking-tight text-white">Create a Room</h1>
+          <h1 className="text-2xl font-semibold tracking-tight text-white">Create a Room</h1>
           <p className="mt-1 text-sm text-surface-500">
             Set up a new collaborative coding space
           </p>
@@ -79,7 +79,7 @@ export default function CreateRoomPage() {
           {/* ── Title ── */}
           <div>
             <label htmlFor="title" className="mb-1.5 block text-sm font-medium text-surface-300">
-              Title <span className="text-error">*</span>
+              Title <span className="text-red-400">*</span>
             </label>
             <input
               id="title"
@@ -88,7 +88,7 @@ export default function CreateRoomPage() {
               onChange={(e) => setTitle(e.target.value)}
               placeholder="My Coding Room"
               required
-              className="w-full rounded-xl border border-surface-700/60 bg-surface-900/80 px-3.5 py-2.5 text-sm text-white placeholder-surface-500 outline-none transition-colors focus:border-brand-500/50 focus:ring-1 focus:ring-brand-500/30"
+              className="w-full rounded-lg border border-surface-700 bg-surface-900 px-3 py-2.5 text-sm text-white placeholder:text-surface-500 outline-none focus:border-brand-500 focus:ring-1 focus:ring-brand-500/30"
             />
           </div>
 
@@ -102,10 +102,10 @@ export default function CreateRoomPage() {
                   type="button"
                   disabled={rt.disabled}
                   onClick={() => setRoomType(rt.type)}
-                  className={`rounded-xl border p-3.5 text-left transition-all ${
+                  className={`rounded-lg border p-3.5 text-left transition-colors ${
                     roomType === rt.type
-                      ? 'border-brand-500/50 bg-brand-500/10 ring-1 ring-brand-500/30'
-                      : 'border-surface-700/50 bg-surface-900/60 hover:border-surface-600/60'
+                      ? 'border-brand-500 bg-brand-500/5'
+                      : 'border-surface-700 bg-surface-900 hover:border-surface-600'
                   } ${rt.disabled ? 'cursor-not-allowed opacity-40' : 'cursor-pointer'}`}
                 >
                   <div className="flex items-center gap-2">
@@ -129,7 +129,7 @@ export default function CreateRoomPage() {
               onChange={(e) => setDescription(e.target.value)}
               placeholder="What are you working on?"
               rows={3}
-              className="w-full resize-none rounded-xl border border-surface-700/60 bg-surface-900/80 px-3.5 py-2.5 text-sm text-white placeholder-surface-500 outline-none transition-colors focus:border-brand-500/50 focus:ring-1 focus:ring-brand-500/30"
+              className="w-full resize-none rounded-lg border border-surface-700 bg-surface-900 px-3 py-2.5 text-sm text-white placeholder:text-surface-500 outline-none focus:border-brand-500 focus:ring-1 focus:ring-brand-500/30"
             />
           </div>
 
@@ -143,7 +143,7 @@ export default function CreateRoomPage() {
                 id="language"
                 value={language}
                 onChange={(e) => setLanguage(e.target.value)}
-                className="w-full appearance-none rounded-xl border border-surface-700/60 bg-surface-900/80 px-3.5 py-2.5 text-sm text-white outline-none transition-colors focus:border-brand-500/50 focus:ring-1 focus:ring-brand-500/30"
+                className="w-full appearance-none rounded-lg border border-surface-700 bg-surface-900 px-3 py-2.5 text-sm text-white outline-none focus:border-brand-500 focus:ring-1 focus:ring-brand-500/30"
               >
                 {LANGUAGES.map((lang) => (
                   <option key={lang.value} value={lang.value}>
@@ -168,13 +168,13 @@ export default function CreateRoomPage() {
               value={tags}
               onChange={(e) => setTags(e.target.value)}
               placeholder="react, tutorial, beginner (comma-separated)"
-              className="w-full rounded-xl border border-surface-700/60 bg-surface-900/80 px-3.5 py-2.5 text-sm text-white placeholder-surface-500 outline-none transition-colors focus:border-brand-500/50 focus:ring-1 focus:ring-brand-500/30"
+              className="w-full rounded-lg border border-surface-700 bg-surface-900 px-3 py-2.5 text-sm text-white placeholder:text-surface-500 outline-none focus:border-brand-500 focus:ring-1 focus:ring-brand-500/30"
             />
           </div>
 
           {/* ── Error ── */}
           {error && (
-            <div className="rounded-xl border border-error/20 bg-error/5 px-4 py-3 text-sm text-error">
+            <div className="rounded-lg border border-red-500/20 bg-red-500/5 px-4 py-3 text-sm text-red-400">
               {error}
             </div>
           )}
@@ -183,7 +183,7 @@ export default function CreateRoomPage() {
           <button
             type="submit"
             disabled={submitting || !title.trim()}
-            className="flex w-full items-center justify-center gap-2 rounded-xl bg-brand-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-brand-500 disabled:cursor-not-allowed disabled:opacity-50 transition-all active:scale-[0.98]"
+            className="flex w-full items-center justify-center gap-2 rounded-lg bg-brand-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-brand-500 disabled:cursor-not-allowed disabled:opacity-50 transition-colors"
           >
             {submitting ? (
               <>

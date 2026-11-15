@@ -22,6 +22,13 @@ interface MeResponse {
   portfolio: PortfolioItem[];
 }
 
+interface ByoKey {
+  provider: 'openai' | 'anthropic' | 'gemini';
+  key_hint: string;
+  is_valid: boolean;
+  created_at: string;
+}
+
 export default function ProfileSettingsPage() {
   const { isSignedIn, isLoaded } = useAuth();
   const { user } = useUser();
@@ -32,6 +39,12 @@ export default function ProfileSettingsPage() {
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [verifiedCollege, setVerifiedCollege] = useState<{ id: string; name: string } | null>(null);
+
+  // BYO AI Key state
+  const [byoKeys, setByoKeys] = useState<ByoKey[]>([]);
+  const [byoProvider, setByoProvider] = useState<'openai' | 'anthropic' | 'gemini'>('openai');
+  const [byoApiKey, setByoApiKey] = useState('');
+  const [savingByoKey, setSavingByoKey] = useState(false);
 
   // Profile form state
   const [displayName, setDisplayName] = useState('');
@@ -67,10 +80,39 @@ export default function ProfileSettingsPage() {
       setProfileSlug(data.profile_slug ?? '');
       setCpAccounts(data.cp_accounts ?? []);
       setPortfolio(data.portfolio ?? []);
+      apiGet<ByoKey[]>('/ai/keys').then((k) => setByoKeys(k ?? [])).catch(() => {});
     } catch (err) {
       setMessage({ type: 'error', text: (err as Error).message || 'Failed to load profile' });
     }
   }, []);
+
+  async function handleSaveByoKey(e: React.FormEvent) {
+    e.preventDefault();
+    if (!byoApiKey.trim()) return;
+    setSavingByoKey(true);
+    try {
+      await apiPost('/ai/keys', { provider: byoProvider, api_key: byoApiKey.trim() });
+      setByoApiKey('');
+      const keys = await apiGet<ByoKey[]>('/ai/keys');
+      setByoKeys(keys ?? []);
+      setMessage({ type: 'success', text: `Saved ${byoProvider.toUpperCase()} API key` });
+    } catch (err) {
+      setMessage({ type: 'error', text: (err as Error).message || 'Failed to save API key' });
+    } finally {
+      setSavingByoKey(false);
+    }
+  }
+
+  async function handleDeleteByoKey(provider: string) {
+    try {
+      await apiDelete(`/ai/keys/${provider}`);
+      const keys = await apiGet<ByoKey[]>('/ai/keys');
+      setByoKeys(keys ?? []);
+      setMessage({ type: 'success', text: `Removed ${provider.toUpperCase()} API key` });
+    } catch (err) {
+      setMessage({ type: 'error', text: (err as Error).message || 'Failed to remove API key' });
+    }
+  }
 
   useEffect(() => {
     if (isLoaded && !isSignedIn) {
@@ -237,24 +279,24 @@ export default function ProfileSettingsPage() {
   }
 
   return (
-    <div className="mx-auto max-w-lg px-4 py-10">
+    <div className="mx-auto max-w-2xl px-4 py-10">
       {/* ── Header ── */}
       <div className="mb-8 flex items-center gap-4">
         {user?.imageUrl ? (
           <img
             src={user.imageUrl}
             alt="Avatar"
-            className="h-14 w-14 rounded-2xl border border-surface-700/60 object-cover"
+            className="h-14 w-14 rounded-lg border border-surface-700 object-cover"
           />
         ) : (
-          <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-surface-800/60 border border-surface-700/60">
+          <div className="flex h-14 w-14 items-center justify-center rounded-lg bg-surface-800 border border-surface-700">
             <span className="text-lg font-semibold text-surface-400">
               {(user?.fullName ?? 'U')[0]}
             </span>
           </div>
         )}
         <div className="flex-1 min-w-0">
-          <h1 className="text-xl font-bold tracking-tight text-white truncate">
+          <h1 className="text-xl font-semibold tracking-tight text-white truncate">
             {user?.fullName ?? 'User'}
           </h1>
           <p className="text-sm text-surface-500 truncate">
@@ -270,17 +312,17 @@ export default function ProfileSettingsPage() {
 
       {/* ── Message ── */}
       {message && (
-        <div className={`mb-5 rounded-xl border px-4 py-3 text-sm ${
+        <div className={`mb-5 rounded-lg border px-4 py-3 text-sm ${
           message.type === 'success'
-            ? 'border-success/20 bg-success/5 text-success'
-            : 'border-error/20 bg-error/5 text-error'
+            ? 'border-green-500/20 bg-green-500/5 text-green-400'
+            : 'border-red-500/20 bg-red-500/5 text-red-400'
         }`}>
           {message.text}
         </div>
       )}
 
       {/* ── Edit Profile ── */}
-      <div className="mb-6 rounded-2xl border border-surface-800/60 bg-surface-900/60 p-5">
+      <div className="mb-6 rounded-lg border border-surface-800 bg-surface-900 p-5">
         <h2 className="mb-4 text-sm font-semibold text-white">Edit Profile</h2>
         <form onSubmit={handleSave} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -290,7 +332,7 @@ export default function ProfileSettingsPage() {
                 type="text"
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
-                className="w-full rounded-xl border border-surface-700/60 bg-surface-800/60 px-3.5 py-2 text-sm text-white placeholder-surface-500 outline-none transition-colors focus:border-brand-500/50 focus:ring-1 focus:ring-brand-500/30"
+                className="w-full rounded-lg border border-surface-700 bg-surface-800 px-3.5 py-2 text-sm text-white placeholder:text-surface-500 outline-none transition-colors focus:border-brand-500 focus:ring-1 focus:ring-brand-500/30"
               />
             </div>
             <div>
@@ -300,7 +342,7 @@ export default function ProfileSettingsPage() {
                 value={profileSlug}
                 onChange={(e) => setProfileSlug(e.target.value)}
                 placeholder="your-handle"
-                className="w-full rounded-xl border border-surface-700/60 bg-surface-800/60 px-3.5 py-2 text-sm text-white placeholder-surface-500 outline-none transition-colors focus:border-brand-500/50 focus:ring-1 focus:ring-brand-500/30"
+                className="w-full rounded-lg border border-surface-700 bg-surface-800 px-3.5 py-2 text-sm text-white placeholder:text-surface-500 outline-none transition-colors focus:border-brand-500 focus:ring-1 focus:ring-brand-500/30"
               />
             </div>
           </div>
@@ -312,7 +354,7 @@ export default function ProfileSettingsPage() {
               onChange={(e) => setBio(e.target.value)}
               rows={3}
               placeholder="Tell others about yourself..."
-              className="w-full rounded-xl border border-surface-700/60 bg-surface-800/60 px-3.5 py-2 text-sm text-white placeholder:text-surface-500 outline-none transition-colors focus:border-brand-500/50 focus:ring-1 focus:ring-brand-500/30"
+              className="w-full rounded-lg border border-surface-700 bg-surface-800 px-3.5 py-2 text-sm text-white placeholder:text-surface-500 outline-none transition-colors focus:border-brand-500 focus:ring-1 focus:ring-brand-500/30"
             />
           </div>
 
@@ -325,12 +367,12 @@ export default function ProfileSettingsPage() {
                 onChange={(e) => setSkillsInput(e.target.value)}
                 onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addSkill(); } }}
                 placeholder="e.g., Python, React, Go"
-                className="flex-1 rounded-xl border border-surface-700/60 bg-surface-800/60 px-3.5 py-2 text-sm text-white placeholder:text-surface-500 outline-none transition-colors focus:border-brand-500/50 focus:ring-1 focus:ring-brand-500/30"
+                className="flex-1 rounded-lg border border-surface-700 bg-surface-800 px-3.5 py-2 text-sm text-white placeholder:text-surface-500 outline-none transition-colors focus:border-brand-500 focus:ring-1 focus:ring-brand-500/30"
               />
               <button
                 type="button"
                 onClick={addSkill}
-                className="rounded-xl bg-surface-800/80 px-4 py-2 text-xs font-medium text-surface-300 hover:bg-surface-700/80 hover:text-white transition-colors"
+                className="rounded-lg bg-surface-800 px-4 py-2 text-xs font-medium text-surface-300 hover:bg-surface-700 hover:text-white transition-colors"
               >
                 Add
               </button>
@@ -340,13 +382,13 @@ export default function ProfileSettingsPage() {
                 {skills.map((s) => (
                   <span
                     key={s}
-                    className="px-2 py-0.5 text-xs rounded-full bg-brand-500/10 text-brand-400 border border-brand-500/20 flex items-center gap-1"
+                    className="px-2.5 py-0.5 text-xs rounded bg-surface-800 text-surface-300 border border-surface-700 flex items-center gap-1.5"
                   >
                     {s}
                     <button
                       type="button"
                       onClick={() => setSkills(skills.filter((x) => x !== s))}
-                      className="text-brand-400/60 hover:text-brand-200"
+                      className="text-surface-500 hover:text-white"
                     >
                       ×
                     </button>
@@ -364,7 +406,7 @@ export default function ProfileSettingsPage() {
                 value={githubUrl}
                 onChange={(e) => setGithubUrl(e.target.value)}
                 placeholder="https://github.com/..."
-                className="w-full rounded-xl border border-surface-700/60 bg-surface-800/60 px-3.5 py-2 text-sm text-white placeholder:text-surface-500 outline-none transition-colors focus:border-brand-500/50 focus:ring-1 focus:ring-brand-500/30"
+                className="w-full rounded-lg border border-surface-700 bg-surface-800 px-3.5 py-2 text-sm text-white placeholder:text-surface-500 outline-none transition-colors focus:border-brand-500 focus:ring-1 focus:ring-brand-500/30"
               />
             </div>
             <div>
@@ -374,7 +416,7 @@ export default function ProfileSettingsPage() {
                 value={twitterUrl}
                 onChange={(e) => setTwitterUrl(e.target.value)}
                 placeholder="https://twitter.com/..."
-                className="w-full rounded-xl border border-surface-700/60 bg-surface-800/60 px-3.5 py-2 text-sm text-white placeholder:text-surface-500 outline-none transition-colors focus:border-brand-500/50 focus:ring-1 focus:ring-brand-500/30"
+                className="w-full rounded-lg border border-surface-700 bg-surface-800 px-3.5 py-2 text-sm text-white placeholder:text-surface-500 outline-none transition-colors focus:border-brand-500 focus:ring-1 focus:ring-brand-500/30"
               />
             </div>
             <div>
@@ -384,7 +426,7 @@ export default function ProfileSettingsPage() {
                 value={websiteUrl}
                 onChange={(e) => setWebsiteUrl(e.target.value)}
                 placeholder="https://my-site.com"
-                className="w-full rounded-xl border border-surface-700/60 bg-surface-800/60 px-3.5 py-2 text-sm text-white placeholder:text-surface-500 outline-none transition-colors focus:border-brand-500/50 focus:ring-1 focus:ring-brand-500/30"
+                className="w-full rounded-lg border border-surface-700 bg-surface-800 px-3.5 py-2 text-sm text-white placeholder:text-surface-500 outline-none transition-colors focus:border-brand-500 focus:ring-1 focus:ring-brand-500/30"
               />
             </div>
           </div>
@@ -392,7 +434,7 @@ export default function ProfileSettingsPage() {
           <button
             type="submit"
             disabled={saving}
-            className="flex w-full items-center justify-center gap-2 rounded-xl bg-brand-600 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-500 disabled:opacity-50 transition-all active:scale-[0.98]"
+            className="flex w-full items-center justify-center gap-2 rounded-lg bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-500 disabled:opacity-50 transition-colors"
           >
             {saving ? 'Saving...' : 'Save Changes'}
           </button>
@@ -400,7 +442,7 @@ export default function ProfileSettingsPage() {
       </div>
 
       {/* ── CP Accounts ── */}
-      <div className="mb-6 rounded-2xl border border-surface-800/60 bg-surface-900/60 p-5">
+      <div className="mb-6 rounded-lg border border-surface-800 bg-surface-900 p-5">
         <h2 className="mb-4 text-sm font-semibold text-white">Competitive Programming</h2>
 
         {/* Link form */}
@@ -408,7 +450,7 @@ export default function ProfileSettingsPage() {
           <select
             value={newCpPlatform}
             onChange={(e) => setNewCpPlatform(e.target.value as CpAccount['platform'])}
-            className="rounded-xl border border-surface-700/60 bg-surface-800/60 px-3 py-2 text-sm text-white outline-none focus:border-brand-500/50"
+            className="rounded-lg border border-surface-700 bg-surface-800 px-3 py-2 text-sm text-white outline-none focus:border-brand-500"
           >
             <option value="codeforces">Codeforces</option>
             <option value="leetcode">LeetCode</option>
@@ -419,13 +461,13 @@ export default function ProfileSettingsPage() {
             value={newCpHandle}
             onChange={(e) => setNewCpHandle(e.target.value)}
             placeholder="Your handle"
-            className="flex-1 rounded-xl border border-surface-700/60 bg-surface-800/60 px-3.5 py-2 text-sm text-white placeholder:text-surface-500 outline-none transition-colors focus:border-brand-500/50 focus:ring-1 focus:ring-brand-500/30"
+            className="flex-1 rounded-lg border border-surface-700 bg-surface-800 px-3.5 py-2 text-sm text-white placeholder:text-surface-500 outline-none transition-colors focus:border-brand-500 focus:ring-1 focus:ring-brand-500/30"
           />
           <button
             type="button"
             onClick={handleLinkCp}
             disabled={saving || !newCpHandle}
-            className="rounded-xl bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-500 disabled:opacity-50 transition-colors"
+            className="rounded-lg bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-500 disabled:opacity-50 transition-colors"
           >
             Link
           </button>
@@ -436,28 +478,28 @@ export default function ProfileSettingsPage() {
         ) : (
           <div className="space-y-3">
             {cpAccounts.map((acc) => (
-              <div key={acc.id} className="flex items-center justify-between p-3 rounded-lg bg-surface-800/60 border border-surface-700/60">
+              <div key={acc.id} className="flex items-center justify-between p-3 rounded-lg bg-surface-800 border border-surface-700">
                 <div className="min-w-0">
                   <p className="font-medium text-white">{acc.platform} @{acc.handle}</p>
                   <p className="text-xs text-surface-500">
-                    {acc.rating !== null && <span className="text-warning mr-2">Rating: {acc.rating}</span>}
-                    {acc.max_rating !== null && <span className="text-warning mr-2">Max: {acc.max_rating}</span>}
-                    {acc.solved_count !== null && <span className="text-success mr-2">Solved: {acc.solved_count}</span>}
-                    {acc.verified ? <span className="text-success">✓ Verified</span> : <span className="text-surface-500">Not verified</span>}
+                    {acc.rating !== null && <span className="text-yellow-400 mr-2">Rating: {acc.rating}</span>}
+                    {acc.max_rating !== null && <span className="text-yellow-400 mr-2">Max: {acc.max_rating}</span>}
+                    {acc.solved_count !== null && <span className="text-green-400 mr-2">Solved: {acc.solved_count}</span>}
+                    {acc.verified ? <span className="text-green-400">✓ Verified</span> : <span className="text-surface-500">Not verified</span>}
                   </p>
                 </div>
                 <div className="flex gap-2 flex-shrink-0">
                   <button
                     onClick={() => handleSyncCp(acc.platform)}
                     disabled={saving}
-                    className="px-3 py-1.5 text-xs font-medium bg-surface-700/60 text-surface-200 hover:bg-surface-700 rounded-lg transition-colors"
+                    className="px-3 py-1.5 text-xs font-medium bg-surface-700 text-surface-200 hover:bg-surface-600 rounded-lg transition-colors"
                   >
                     Sync
                   </button>
                   <button
                     onClick={() => handleUnlinkCp(acc.platform)}
                     disabled={saving}
-                    className="px-3 py-1.5 text-xs font-medium text-error bg-error/10 hover:bg-error/20 rounded-lg transition-colors"
+                    className="px-3 py-1.5 text-xs font-medium text-red-400 bg-red-500/10 hover:bg-red-500/20 rounded-lg transition-colors"
                   >
                     Unlink
                   </button>
@@ -469,7 +511,7 @@ export default function ProfileSettingsPage() {
       </div>
 
       {/* ── Portfolio ── */}
-      <div className="mb-6 rounded-2xl border border-surface-800/60 bg-surface-900/60 p-5">
+      <div className="mb-6 rounded-lg border border-surface-800 bg-surface-900 p-5">
         <h2 className="mb-4 text-sm font-semibold text-white">Portfolio ({portfolio.length}/5)</h2>
 
         {portfolio.length < 5 && (
@@ -478,7 +520,7 @@ export default function ProfileSettingsPage() {
               <select
                 value={newPortfolio.type}
                 onChange={(e) => setNewPortfolio({ ...newPortfolio, type: e.target.value as PortfolioItem['type'] })}
-                className="rounded-xl border border-surface-700/60 bg-surface-800/60 px-3 py-2 text-sm text-white outline-none"
+                className="rounded-lg border border-surface-700 bg-surface-800 px-3 py-2 text-sm text-white outline-none"
               >
                 <option value="room">Room</option>
                 <option value="repo">Repo</option>
@@ -489,7 +531,7 @@ export default function ProfileSettingsPage() {
                 value={newPortfolio.title}
                 onChange={(e) => setNewPortfolio({ ...newPortfolio, title: e.target.value })}
                 placeholder="Title"
-                className="flex-1 rounded-xl border border-surface-700/60 bg-surface-800/60 px-3.5 py-2 text-sm text-white placeholder:text-surface-500 outline-none focus:border-brand-500/50"
+                className="flex-1 rounded-lg border border-surface-700 bg-surface-800 px-3.5 py-2 text-sm text-white placeholder:text-surface-500 outline-none focus:border-brand-500"
               />
             </div>
             <input
@@ -497,20 +539,20 @@ export default function ProfileSettingsPage() {
               value={newPortfolio.url}
               onChange={(e) => setNewPortfolio({ ...newPortfolio, url: e.target.value })}
               placeholder="URL or room nanoid"
-              className="w-full rounded-xl border border-surface-700/60 bg-surface-800/60 px-3.5 py-2 text-sm text-white placeholder:text-surface-500 outline-none focus:border-brand-500/50"
+              className="w-full rounded-lg border border-surface-700 bg-surface-800 px-3.5 py-2 text-sm text-white placeholder:text-surface-500 outline-none focus:border-brand-500"
             />
             <input
               type="text"
               value={newPortfolio.description}
               onChange={(e) => setNewPortfolio({ ...newPortfolio, description: e.target.value })}
               placeholder="Description"
-              className="w-full rounded-xl border border-surface-700/60 bg-surface-800/60 px-3.5 py-2 text-sm text-white placeholder:text-surface-500 outline-none focus:border-brand-500/50"
+              className="w-full rounded-lg border border-surface-700 bg-surface-800 px-3.5 py-2 text-sm text-white placeholder:text-surface-500 outline-none focus:border-brand-500"
             />
             <button
               type="button"
               onClick={handleAddPortfolio}
               disabled={saving || !newPortfolio.title || !newPortfolio.url}
-              className="w-full rounded-xl bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-500 disabled:opacity-50 transition-colors"
+              className="w-full rounded-lg bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-500 disabled:opacity-50 transition-colors"
             >
               Add Item
             </button>
@@ -522,7 +564,7 @@ export default function ProfileSettingsPage() {
         ) : (
           <div className="space-y-2">
             {portfolio.map((item) => (
-              <div key={item.id} className="flex items-center justify-between p-3 rounded-lg bg-surface-800/60 border border-surface-700/60">
+              <div key={item.id} className="flex items-center justify-between p-3 rounded-lg bg-surface-800 border border-surface-700">
                 <div className="min-w-0">
                   <p className="font-medium text-white truncate">{item.title}</p>
                   <p className="text-xs text-surface-500 truncate">
@@ -533,7 +575,7 @@ export default function ProfileSettingsPage() {
                 <button
                   onClick={() => handleDeletePortfolio(item.id)}
                   disabled={saving}
-                  className="px-3 py-1.5 text-xs font-medium text-error bg-error/10 hover:bg-error/20 rounded-lg transition-colors flex-shrink-0"
+                  className="px-3 py-1.5 text-xs font-medium text-red-400 bg-red-500/10 hover:bg-red-500/20 rounded-lg transition-colors flex-shrink-0"
                 >
                   Delete
                 </button>
@@ -553,21 +595,98 @@ export default function ProfileSettingsPage() {
       {/* ── My College (Leaderboard + Events) ── */}
       {verifiedCollege && (
         <div className="mb-6 space-y-6">
-          <div className="rounded-2xl border border-surface-800/60 bg-surface-900/60 p-5">
+          <div className="rounded-lg border border-surface-800 bg-surface-900 p-5">
             <div className="mb-4 flex items-center gap-2">
               <span className="text-lg">🎓</span>
               <h2 className="text-sm font-semibold text-white">My College — {verifiedCollege.name}</h2>
             </div>
             <CollegeLeaderboard collegeId={verifiedCollege.id} />
           </div>
-          <div className="rounded-2xl border border-surface-800/60 bg-surface-900/60 p-5">
+          <div className="rounded-lg border border-surface-800 bg-surface-900 p-5">
             <CollegeEvents collegeId={verifiedCollege.id} />
           </div>
         </div>
       )}
 
+      {/* ── Bring-Your-Own-Key (BYO) AI Provider ── */}
+      <div className="mb-6 rounded-lg border border-surface-800 bg-surface-900 p-5">
+        <div className="mb-3 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <span className="text-base text-blue-400">⚡</span>
+            <h2 className="text-sm font-semibold text-white">Custom AI API Keys (BYO Key)</h2>
+          </div>
+          <span className="rounded bg-blue-500/10 px-2 py-0.5 text-[10px] font-mono text-blue-400 border border-blue-500/20">
+            AES-256-GCM Encrypted
+          </span>
+        </div>
+        <p className="mb-4 text-xs leading-relaxed text-surface-400">
+          Provide your own OpenAI, Anthropic, or Google Gemini API key. Keys are encrypted at rest with AES-256-GCM and bypass platform AI rate limits.
+        </p>
+
+        {byoKeys.length > 0 && (
+          <div className="mb-4 space-y-2">
+            {byoKeys.map((k) => (
+              <div
+                key={k.provider}
+                className="flex items-center justify-between rounded-lg border border-surface-800 bg-surface-800/60 p-3"
+              >
+                <div className="flex items-center gap-2.5">
+                  <span className="font-semibold text-white capitalize text-xs">{k.provider}</span>
+                  <span className="font-mono text-xs text-surface-400">{k.key_hint}</span>
+                  <span className="inline-flex items-center gap-1 rounded bg-emerald-500/10 px-1.5 py-0.5 text-[10px] text-emerald-400 font-medium">
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                    Active
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleDeleteByoKey(k.provider)}
+                  className="rounded px-2 py-1 text-xs text-red-400 hover:bg-red-500/10 transition-colors"
+                >
+                  Remove
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <form onSubmit={handleSaveByoKey} className="space-y-3 border-t border-surface-800/80 pt-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-surface-400">Provider</label>
+              <select
+                value={byoProvider}
+                onChange={(e) => setByoProvider(e.target.value as 'openai' | 'anthropic' | 'gemini')}
+                className="w-full rounded-lg border border-surface-700 bg-surface-800 px-3 py-2 text-xs text-white outline-none focus:border-brand-500"
+              >
+                <option value="openai">OpenAI (GPT-4o)</option>
+                <option value="anthropic">Anthropic (Claude 3.5)</option>
+                <option value="gemini">Google Gemini</option>
+              </select>
+            </div>
+            <div className="sm:col-span-2">
+              <label className="mb-1 block text-xs font-medium text-surface-400">API Key Secret</label>
+              <input
+                type="password"
+                value={byoApiKey}
+                onChange={(e) => setByoApiKey(e.target.value)}
+                placeholder="sk-... or AIzaSy..."
+                className="w-full rounded-lg border border-surface-700 bg-surface-800 px-3 py-2 text-xs text-white outline-none focus:border-brand-500 placeholder-surface-500"
+              />
+            </div>
+          </div>
+          <button
+            type="submit"
+            disabled={savingByoKey || !byoApiKey.trim()}
+            className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-50 transition-colors"
+          >
+            {savingByoKey ? 'Validating & Encrypting...' : 'Save & Encrypt API Key'}
+          </button>
+        </form>
+      </div>
+
       {/* ── Data Export ── */}
-      <div className="mb-6 rounded-2xl border border-surface-800/60 bg-surface-900/60 p-5">
+      <div className="mb-6 rounded-lg border border-surface-800 bg-surface-900 p-5">
         <h2 className="mb-2 text-sm font-semibold text-white">Data Export</h2>
         <p className="mb-4 text-xs leading-relaxed text-surface-500">
           Download all your Kodepad data as a JSON file.
@@ -575,15 +694,15 @@ export default function ProfileSettingsPage() {
         <button
           type="button"
           onClick={handleDataExport}
-          className="rounded-xl bg-surface-800/80 px-4 py-2 text-xs font-medium text-surface-300 hover:bg-surface-700/80 hover:text-white transition-colors"
+          className="rounded-lg bg-surface-800 px-4 py-2 text-xs font-medium text-surface-300 hover:bg-surface-700 hover:text-white transition-colors"
         >
           Export My Data
         </button>
       </div>
 
       {/* ── Danger Zone ── */}
-      <div className="rounded-2xl border border-error/15 bg-error/[0.02] p-5">
-        <h2 className="mb-2 text-sm font-semibold text-error">Danger Zone</h2>
+      <div className="rounded-lg border border-red-500/20 bg-red-500/[0.02] p-5">
+        <h2 className="mb-2 text-sm font-semibold text-red-400">Danger Zone</h2>
         <p className="mb-4 text-xs leading-relaxed text-surface-500">
           Permanently delete your account and all associated data. This action cannot be undone.
         </p>
@@ -592,13 +711,13 @@ export default function ProfileSettingsPage() {
           <button
             type="button"
             onClick={() => setShowDeleteConfirm(true)}
-            className="rounded-xl bg-error/10 border border-error/20 px-4 py-2 text-xs font-medium text-error hover:bg-error/20 transition-colors"
+            className="rounded-lg bg-red-500/10 border border-red-500/20 px-4 py-2 text-xs font-medium text-red-400 hover:bg-red-500/20 transition-colors"
           >
             Delete Account
           </button>
         ) : (
           <div className="space-y-3">
-            <p className="text-xs leading-relaxed text-error">
+            <p className="text-xs leading-relaxed text-red-400">
               Are you sure? This will permanently delete all your rooms, messages, and data.
             </p>
             <div className="flex gap-2">
@@ -606,14 +725,14 @@ export default function ProfileSettingsPage() {
                 type="button"
                 onClick={handleDeleteAccount}
                 disabled={deleting}
-                className="flex items-center gap-1.5 rounded-xl bg-error px-4 py-2 text-xs font-semibold text-white hover:bg-error/80 disabled:opacity-50 transition-all"
+                className="flex items-center gap-1.5 rounded-lg bg-red-600 px-4 py-2 text-xs font-medium text-white hover:bg-red-500 disabled:opacity-50 transition-colors"
               >
                 {deleting ? 'Deleting...' : 'Yes, Delete Everything'}
               </button>
               <button
                 type="button"
                 onClick={() => setShowDeleteConfirm(false)}
-                className="rounded-xl bg-surface-800/80 px-4 py-2 text-xs font-medium text-surface-300 hover:bg-surface-700/80 hover:text-white transition-colors"
+                className="rounded-lg bg-surface-800 px-4 py-2 text-xs font-medium text-surface-300 hover:bg-surface-700 hover:text-white transition-colors"
               >
                 Cancel
               </button>

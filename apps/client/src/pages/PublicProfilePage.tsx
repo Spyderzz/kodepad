@@ -91,10 +91,10 @@ export default function PublicProfilePage() {
           <img
             src={user.avatar_url}
             alt="Avatar"
-            className="h-16 w-16 rounded-2xl border border-surface-700/60 object-cover shrink-0"
+            className="h-16 w-16 rounded-lg border border-surface-700 object-cover shrink-0"
           />
         ) : (
-          <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl bg-surface-800/60 border border-surface-700/60">
+          <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-lg bg-surface-800 border border-surface-700">
             <span className="text-xl font-semibold text-surface-400">
               {(user.display_name ?? user.username ?? 'U')[0]}
             </span>
@@ -105,7 +105,7 @@ export default function PublicProfilePage() {
             <h1 className="text-xl font-bold tracking-tight text-white truncate">
               {user.display_name ?? user.username ?? 'Anonymous'}
             </h1>
-            <span className="px-2 py-0.5 text-xs font-medium text-surface-400 bg-surface-800/60 rounded-lg">
+            <span className="px-2 py-0.5 text-xs font-medium text-surface-400 bg-surface-800 rounded">
               @{user.username}
             </span>
           </div>
@@ -126,7 +126,7 @@ export default function PublicProfilePage() {
           {skills.map((skill) => (
             <span
               key={skill}
-              className="px-2.5 py-0.5 text-xs font-medium rounded-full bg-brand-500/10 text-brand-400 border border-brand-500/20"
+              className="px-2.5 py-0.5 text-xs font-medium rounded bg-surface-800 text-surface-300 border border-surface-700"
             >
               {skill}
             </span>
@@ -142,7 +142,7 @@ export default function PublicProfilePage() {
               href={github_url}
               target="_blank"
               rel="noopener noreferrer"
-              className="flex items-center gap-1 text-surface-400 hover:text-brand-400 transition-colors"
+              className="flex items-center gap-1.5 text-surface-400 hover:text-brand-400 transition-colors"
             >
               <svg className="h-4 w-4" viewBox="0 0 24 24" fill="currentColor"><path d="M12 0C5.374 0 0 5.373 0 12c0 5.302 3.438 9.8 8.207 11.387.599.111.793-.261.793-.577v-2.234c-3.338.726-4.033-1.416-4.033-1.416-.546-1.387-1.333-1.756-1.333-1.756-1.089-.745.083-.729.083-.729 1.205.084 1.839 1.237 1.839 1.237 1.07 1.834 2.807 1.304 3.492.997.107-.775.418-1.305.762-1.604-2.665-.305-5.467-1.334-5.467-5.931 0-1.311.469-2.381 1.236-3.221-.124-.303-.536-1.524.117-3.176 0 0 1.008-.322 3.301 1.23A11.509 11.509 0 0112 5.803c1.02.005 2.047.138 3.006.404 2.291-1.552 3.297-1.23 3.297-1.23.653 1.653.242 2.874.118 3.176.77.84 1.235 1.911 1.235 3.221 0 4.609-2.807 5.624-5.479 5.921.43.372.823 1.102.823 2.222v3.293c0 .319.192.694.801.576C20.566 21.797 24 17.3 24 12c0-6.627-5.373-12-12-12z"/></svg>
               <span>{github_url.replace(/^https?:\/\/(www\.)?github\.com\//, '')}</span>
@@ -153,7 +153,7 @@ export default function PublicProfilePage() {
               href={twitter_url}
               target="_blank"
               rel="noopener noreferrer"
-              className="flex items-center gap-1 text-surface-400 hover:text-brand-400 transition-colors"
+              className="flex items-center gap-1.5 text-surface-400 hover:text-brand-400 transition-colors"
             >
               <svg className="h-4 w-4" viewBox="0 0 24 24" fill="currentColor"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg>
               <span>{twitter_url.replace(/^https?:\/\/(www\.)?(twitter\.com|x\.com)\//, '')}</span>
@@ -164,7 +164,7 @@ export default function PublicProfilePage() {
               href={website_url}
               target="_blank"
               rel="noopener noreferrer"
-              className="flex items-center gap-1 text-surface-400 hover:text-brand-400 transition-colors"
+              className="flex items-center gap-1.5 text-surface-400 hover:text-brand-400 transition-colors"
             >
               <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M21 12v7a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2h11"/><path d="M18 12a2 2 0 000-4 2 2 0 000 4z"/><path d="M12 9v6"/></svg>
               <span>{website_url.replace(/^https?:\/\/(www\.)?/, '')}</span>
@@ -182,25 +182,25 @@ export default function PublicProfilePage() {
       </div>
 
       {/* ── CP Accounts ── */}
-      <div className="rounded-2xl border border-surface-800/60 bg-surface-900/60 p-5">
+      <div className="rounded-lg border border-surface-800 bg-surface-900 p-5">
         <h2 className="mb-4 flex items-center gap-2 text-sm font-semibold text-white">
-          <span className="text-lg">🏆</span> CP Accounts
+          <span className="text-base">🏆</span> CP Accounts
         </h2>
         {cp_accounts.length === 0 ? (
           <p className="text-sm text-surface-500">No competitive programming accounts linked.</p>
         ) : (
           <div className="space-y-3">
             {cp_accounts.map((acc) => (
-              <div key={acc.id} className="flex items-center justify-between p-3 rounded-lg bg-surface-800/60 border border-surface-700/60">
+              <div key={acc.id} className="flex items-center justify-between p-3 rounded-lg bg-surface-800 border border-surface-700">
                 <div className="flex items-center gap-3">
-                  <span className="text-lg">{acc.platform === 'codeforces' ? '🏷️' : acc.platform === 'leetcode' ? '🟠' : '🏆'}</span>
+                  <span className="text-base">{acc.platform === 'codeforces' ? '🏷️' : acc.platform === 'leetcode' ? '🟠' : '🏆'}</span>
                   <div>
                     <p className="font-medium text-white">{acc.platform} @{acc.handle}</p>
                     <p className="text-xs text-surface-500">
-                      {acc.rating !== null && <span className="text-warning mr-2">Rating: {acc.rating}</span>}
-                      {acc.max_rating !== null && <span className="text-warning mr-2">Max: {acc.max_rating}</span>}
-                      {acc.solved_count !== null && <span className="text-success mr-2">Solved: {acc.solved_count}</span>}
-                      {acc.verified && <span className="text-success">✓ Verified</span>}
+                      {acc.rating !== null && <span className="text-yellow-400 mr-2">Rating: {acc.rating}</span>}
+                      {acc.max_rating !== null && <span className="text-yellow-400 mr-2">Max: {acc.max_rating}</span>}
+                      {acc.solved_count !== null && <span className="text-green-400 mr-2">Solved: {acc.solved_count}</span>}
+                      {acc.verified && <span className="text-green-400">✓ Verified</span>}
                     </p>
                   </div>
                 </div>
@@ -211,9 +211,9 @@ export default function PublicProfilePage() {
       </div>
 
       {/* ── Portfolio ── */}
-      <div className="rounded-2xl border border-surface-800/60 bg-surface-900/60 p-5">
+      <div className="rounded-lg border border-surface-800 bg-surface-900 p-5">
         <h2 className="mb-4 flex items-center gap-2 text-sm font-semibold text-white">
-          <span className="text-lg">📌</span> Portfolio
+          <span className="text-base">📌</span> Portfolio
         </h2>
         {portfolio.length === 0 ? (
           <p className="text-sm text-surface-500">No portfolio items pinned yet.</p>
@@ -225,12 +225,12 @@ export default function PublicProfilePage() {
                 href={item.url}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="group p-3 rounded-lg bg-surface-800/60 border border-surface-700/60 hover:border-brand-500/50 transition-colors"
+                className="group p-3.5 rounded-lg bg-surface-800 border border-surface-700 hover:border-brand-500/50 transition-colors"
               >
-                <p className="font-medium text-white truncate group-hover:text-brand-400">{item.title}</p>
+                <p className="font-medium text-white truncate group-hover:text-brand-400 transition-colors">{item.title}</p>
                 {item.description && <p className="mt-1 text-xs text-surface-500 line-clamp-2">{item.description}</p>}
                 <div className="mt-2 flex items-center gap-1.5 text-xs text-surface-500">
-                  <span className="px-1.5 py-0.5 rounded bg-surface-700/60 capitalize">{item.type}</span>
+                  <span className="px-1.5 py-0.5 rounded bg-surface-700 capitalize">{item.type}</span>
                   <span>{item.url.length > 40 ? item.url.slice(0, 40) + '…' : item.url}</span>
                 </div>
               </a>
@@ -241,11 +241,11 @@ export default function PublicProfilePage() {
 
       {/* ── College ── */}
       {stats.college && (
-        <div className="rounded-2xl border border-surface-800/60 bg-surface-900/60 p-5">
+        <div className="rounded-lg border border-surface-800 bg-surface-900 p-5">
           <h2 className="mb-2 flex items-center gap-2 text-sm font-semibold text-white">
-            <span className="text-lg">🎓</span> College
+            <span className="text-base">🎓</span> College
           </h2>
-          <p className="text-white">{stats.college.name}</p>
+          <p className="text-white text-sm">{stats.college.name}</p>
         </div>
       )}
     </div>

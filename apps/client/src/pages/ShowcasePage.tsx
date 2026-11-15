@@ -224,7 +224,7 @@ export default function ShowcasePage() {
   return (
     <div className="flex h-full flex-col">
       {/* ── Header ── */}
-      <div className="flex h-12 items-center justify-between border-b border-surface-800/60 bg-surface-950/90 px-4">
+      <div className="flex h-12 items-center justify-between border-b border-surface-800 bg-surface-950 px-4">
         <div className="flex items-center gap-3 min-w-0">
           <Link to="/" className="text-xs text-surface-500 hover:text-white transition-colors">←</Link>
           <div className="min-w-0">
@@ -234,7 +234,7 @@ export default function ShowcasePage() {
             )}
           </div>
           {!showcase.is_published && isEditMode && (
-            <span className="px-2 py-0.5 text-[10px] font-medium rounded-full bg-warning/10 text-warning">
+            <span className="px-2 py-0.5 text-[10px] font-medium rounded bg-yellow-400/10 text-yellow-400">
               Preview — unpublished
             </span>
           )}
@@ -246,8 +246,8 @@ export default function ShowcasePage() {
               onClick={handleTogglePublish}
               className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors ${
                 showcase.is_published
-                  ? 'bg-surface-800/80 text-surface-300 hover:bg-surface-700/80'
-                  : 'bg-success text-white hover:bg-success/90'
+                  ? 'bg-surface-800 text-surface-300 hover:bg-surface-700 hover:text-white'
+                  : 'bg-brand-600 text-white hover:bg-brand-500'
               }`}
             >
               {showcase.is_published ? 'Unpublish' : 'Publish'}
@@ -255,9 +255,9 @@ export default function ShowcasePage() {
           )}
           <button
             onClick={handleShare}
-            className="px-3 py-1.5 text-xs font-medium rounded-lg bg-surface-800/80 text-surface-300 hover:bg-surface-700/80 hover:text-white transition-colors"
+            className="px-3 py-1.5 text-xs font-medium rounded-lg bg-surface-800 text-surface-300 hover:bg-surface-700 hover:text-white transition-colors"
           >
-            🔗 Share
+            Share
           </button>
         </div>
       </div>
@@ -274,7 +274,7 @@ export default function ShowcasePage() {
           />
           {/* Empty state when no replay loaded */}
           {!playbackDoc && (
-            <div className="absolute inset-0 flex items-center justify-center bg-surface-950/80">
+            <div className="absolute inset-0 flex items-center justify-center bg-surface-950">
               <p className="text-sm text-surface-500">
                 Use the timeline to scrub through the recording
               </p>
@@ -283,7 +283,7 @@ export default function ShowcasePage() {
         </div>
 
         {/* Annotations sidebar */}
-        <div className="w-72 border-l border-surface-800/60 bg-surface-950 flex flex-col">
+        <div className="w-72 border-l border-surface-800 bg-surface-950 flex flex-col">
           <AnnotationsSidebar
             annotations={showcase.annotations ?? []}
             currentTimestamp={currentTime}
@@ -294,7 +294,7 @@ export default function ShowcasePage() {
 
           {/* Add annotation form (owner, edit mode) */}
           {isEditMode && isOwner && (
-            <div className="border-t border-surface-800/60 p-3 space-y-2">
+            <div className="border-t border-surface-800 p-3 space-y-2">
               <p className="text-[10px] font-semibold uppercase tracking-wider text-surface-500">
                 Add step at {formatTime(currentTime)}
               </p>
@@ -303,14 +303,14 @@ export default function ShowcasePage() {
                 value={annotationLabel}
                 onChange={(e) => setAnnotationLabel(e.target.value)}
                 placeholder="Step label (e.g., 'Setup imports')"
-                className="w-full rounded-lg bg-surface-800/60 border border-surface-700/60 px-2.5 py-1.5 text-xs text-white placeholder:text-surface-500 outline-none focus:border-brand-500/50"
+                className="w-full rounded-lg bg-surface-800 border border-surface-700 px-2.5 py-1.5 text-xs text-white placeholder:text-surface-500 outline-none focus:border-brand-500"
               />
               <input
                 type="text"
                 value={annotationMarkdown}
                 onChange={(e) => setAnnotationMarkdown(e.target.value)}
                 placeholder="Optional note"
-                className="w-full rounded-lg bg-surface-800/60 border border-surface-700/60 px-2.5 py-1.5 text-xs text-white placeholder:text-surface-500 outline-none focus:border-brand-500/50"
+                className="w-full rounded-lg bg-surface-800 border border-surface-700 px-2.5 py-1.5 text-xs text-white placeholder:text-surface-500 outline-none focus:border-brand-500"
               />
               <button
                 onClick={handleAddAnnotation}
@@ -325,7 +325,7 @@ export default function ShowcasePage() {
       </div>
 
       {/* ── Bottom: Timeline controls ── */}
-      <div className="flex h-14 items-center gap-4 border-t border-surface-800/60 bg-surface-950 px-4">
+      <div className="flex h-14 items-center gap-4 border-t border-surface-800 bg-surface-950 px-4">
         <button
           onClick={() => setIsPlaying(!isPlaying)}
           className="p-2 rounded-lg bg-brand-600 hover:bg-brand-500 text-white transition"

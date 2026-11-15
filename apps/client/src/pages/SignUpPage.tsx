@@ -2,57 +2,74 @@ import { SignUp } from '@clerk/clerk-react';
 
 export default function SignUpPage() {
   return (
-    <div className="relative flex h-full items-center justify-center overflow-hidden px-4">
-      {/* Background atmosphere */}
-      <div className="absolute -top-32 left-1/2 h-80 w-80 -translate-x-1/2 rounded-full bg-brand-500/5 blur-[150px]" />
-      <div className="absolute -bottom-32 right-1/4 h-64 w-64 rounded-full bg-accent-500/5 blur-[120px]" />
-
-      <div className="relative w-full max-w-sm">
-        <div className="mb-8 text-center">
-          <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-brand-500/10">
-            <svg className="h-6 w-6 text-brand-400" viewBox="0 0 20 20" fill="none">
+    <div className="flex h-full items-center justify-center bg-surface-950 px-4">
+      <div className="w-full max-w-sm">
+        <div className="mb-6 text-center">
+          <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-lg bg-brand-500/10 border border-brand-500/20">
+            <svg className="h-5 w-5 text-brand-400" viewBox="0 0 20 20" fill="none">
               <rect x="2" y="2" width="7" height="7" rx="1.5" fill="currentColor" opacity="0.6" />
               <rect x="11" y="2" width="7" height="7" rx="1.5" fill="currentColor" />
               <rect x="2" y="11" width="7" height="7" rx="1.5" fill="currentColor" opacity="0.8" />
               <rect x="11" y="11" width="7" height="7" rx="1.5" fill="currentColor" opacity="0.4" />
             </svg>
           </div>
-          <h1 className="text-balance text-2xl font-bold tracking-tight text-white">Create an account</h1>
-          <p className="mt-1.5 text-sm text-surface-500">
+          <h1 className="text-xl font-bold tracking-tight text-white">Create an account</h1>
+          <p className="mt-1 text-xs text-surface-400">
             Join Kodepad and start coding with others in real time
           </p>
         </div>
 
-        <div className="rounded-2xl border border-surface-800/60 bg-surface-900/60 backdrop-blur-sm p-6 shadow-xl shadow-black/20">
-          <SignUp
-            path="/sign-up"
-            routing="path"
-            signInUrl="/sign-in"
-            afterSignUpUrl="/"
-            appearance={{
-              elements: {
-                rootBox: 'w-full',
-                card: 'bg-transparent shadow-none p-0',
-                headerTitle: 'hidden',
-                headerSubtitle: 'hidden',
-                header: 'hidden',
-                socialButtonsBlockButton:
-                  'w-full rounded-xl border border-surface-700/60 bg-surface-800/60 px-4 py-2.5 text-sm font-medium text-white hover:bg-surface-700/60 hover:border-surface-600/60 transition-all',
-                socialButtonsBlockButtonText: 'text-white font-medium',
-                dividerLine: 'bg-surface-700/60',
-                dividerText: 'text-surface-500 text-xs',
-                formFieldLabel: 'text-surface-300 text-sm',
-                formFieldInput:
-                  'w-full rounded-xl border border-surface-700/60 bg-surface-800/60 px-3.5 py-2.5 text-sm text-white placeholder-surface-500 outline-none transition-colors focus:border-brand-500/50',
-                formButtonPrimary:
-                  'w-full rounded-xl bg-brand-600 hover:bg-brand-500 py-2.5 text-sm font-semibold text-white transition-all active:scale-[0.98]',
-                footerActionLink: 'text-brand-400 hover:text-brand-300 text-sm',
-                footerActionText: 'text-surface-500 text-sm',
-                formFieldError: 'text-error text-sm',
-              },
-            }}
-          />
-        </div>
+        <SignUp
+          path="/sign-up"
+          routing="path"
+          signInUrl="/sign-in"
+          afterSignUpUrl="/"
+          appearance={{
+            layout: {
+              unsafe_disableDevelopmentModeWarnings: true,
+            },
+            variables: {
+              colorBackground: '#171717',
+              colorInputBackground: '#262626',
+              colorInputText: '#ffffff',
+              colorText: '#ffffff',
+              colorTextSecondary: '#a3a3a3',
+              colorPrimary: '#3b82f6',
+              colorDanger: '#ef4444',
+              colorNeutral: '#ffffff',
+              borderRadius: '0.5rem',
+            },
+            elements: {
+              rootBox: 'w-full',
+              cardBox: 'shadow-none border-0 w-full',
+              card: '!bg-surface-900 !border !border-surface-800 !shadow-none !p-6 !rounded-lg w-full',
+              headerTitle: 'hidden',
+              headerSubtitle: 'hidden',
+              header: 'hidden',
+              socialButtonsBlockButton:
+                '!rounded-lg !border !border-surface-700 !bg-surface-800 px-4 py-2.5 text-sm font-medium !text-white hover:!bg-surface-700 transition-colors',
+              socialButtonsBlockButtonText: '!text-white font-medium text-xs',
+              dividerLine: '!bg-surface-800',
+              dividerText: '!text-surface-500 text-xs',
+              formFieldLabel: '!text-surface-300 text-xs font-medium',
+              formFieldInput:
+                '!rounded-lg !border !border-surface-700 !bg-surface-800 px-3.5 py-2.5 text-sm !text-white placeholder:!text-surface-500 outline-none transition-colors focus:!border-brand-500',
+              formButtonPrimary:
+                '!rounded-lg !bg-white hover:!bg-surface-200 py-2.5 text-sm font-semibold !text-surface-950 transition-colors !shadow-none',
+              footerActionLink: '!text-brand-400 hover:!text-brand-300 text-xs font-medium',
+              footerActionText: '!text-surface-400 text-xs',
+              footer: '!bg-transparent !border-t !border-surface-800/80 pt-3 mt-3',
+              footerPages: 'hidden',
+              footerPagesLink: 'hidden',
+              formFieldError: '!text-red-400 text-xs',
+              formFieldErrorText: '!text-red-400',
+            },
+          }}
+        />
+
+        <p className="mt-6 text-center text-xs text-surface-600">
+          Kodepad • Real-time collaborative workspace
+        </p>
       </div>
     </div>
   );

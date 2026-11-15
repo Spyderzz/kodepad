@@ -23,6 +23,22 @@ ReactDOM.createRoot(rootElement).render(
       publishableKey={CLERK_PUBLISHABLE_KEY}
       signInUrl="/sign-in"
       signUpUrl="/sign-up"
+      appearance={{
+        layout: {
+          unsafe_disableDevelopmentModeWarnings: true,
+        },
+        variables: {
+          colorBackground: '#171717',
+          colorInputBackground: '#262626',
+          colorInputText: '#ffffff',
+          colorText: '#ffffff',
+          colorTextSecondary: '#a3a3a3',
+          colorPrimary: '#3b82f6',
+          colorDanger: '#ef4444',
+          colorNeutral: '#ffffff',
+          borderRadius: '0.5rem',
+        },
+      }}
     >
       <Sentry.ErrorBoundary
         fallback={({ error, resetError }) => (
