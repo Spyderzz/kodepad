@@ -7,6 +7,7 @@
 ---
 
 # Table of Contents
+
 1. [Phase 0 — Ground-Truth File Inventory & Excluded Scopes](#phase-0--ground-truth-file-inventory--excluded-scopes)
 2. [Phase 1 — Per-File Technical Documentation](#phase-1--per-file-technical-documentation)
    - 1.1 [Root configs, manifests & infrastructure](#11-root-configs-manifests--infrastructure)
@@ -38,6 +39,7 @@
 ## 0.1 Method & Command
 
 The following raw command produced the ground-truth inventory. It excludes only dependency trees and generated output, but **no source, config, script, migration, test, or template is excluded** by the inventory command:
+
 ```bash
 find . -type f \n  -not -path '*/node_modules/*' \n  -not -path '*/.git/*' \n  -not -path '*/venv/*' \n  -not -path '*/__pycache__/*' \n  -not -path '*/dist/*' \n  -not -path '*/build/*'
 ```
@@ -45,8 +47,9 @@ find . -type f \n  -not -path '*/node_modules/*' \n  -not -path '*/.git/*' \n  -
 **Result: 284 files** (excluding the six vendored/generated scope lanes below, which are re-admitted and accounted for in §0.3).
 
 ## 0.2 Excluded / Vendored Directories (seen and intentionally scoped out)
+
 | Scope | Contents | Why excluded from per-file documentation |
-|---|---|---|
+| --- | --- | --- |
 | `node_modules/` (root, `apps/*`, `packages/*`) | Entire third-party dependency tree (React, Express, Yjs, Clerk, Supabase, Judge0, etc.), pinned via `package-lock.json` | Vendored; code not owned by this repo. Risk/version review in §4.6. |
 | `.git/` | Version-control objects, refs, hooks | VCS internals, not runtime code |
 | `dist/`, `build/`, `*.tsbuildinfo` | Compiled outputs (`tsc` emits) | Regenerable from source via `npm run build` |
@@ -60,7 +63,7 @@ find . -type f \n  -not -path '*/node_modules/*' \n  -not -path '*/.git/*' \n  -
 The 288 files are classified into 17 groups. Each group is fully accounted for in the indicated Phase-1 section. The counts are used for the final reconciliation in §Coverage Confirmation.
 
 | # | Group | Count | Documented in |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | 1 | Root configs, manifests, infra (`.env*`, `docker-*`, `ecosystem`, CI, tsconfig, eslint, prettier, npmrc, gitignore, **excl. lockfile**) | 15 | §1.1 |
 | 2 | Root documentation / specs (`*.md` at root) | 13 | §1.2 |
 | 3 | `packages/shared` (package.json, tsconfig, tsbuildinfo, types.ts) | 4 | §1.3 |
@@ -82,6 +85,7 @@ The 288 files are classified into 17 groups. Each group is fully accounted for i
 | | **Total** | **288** | |
 
 ---
+
 # Kodepad — Comprehensive System Documentation & Technical Architecture Audit
 
 > **Audience:** Senior engineers, architects, and security reviewers onboarding to Kodepad with zero prior context.
@@ -122,7 +126,7 @@ find . -type f \
 ## 0.2 Excluded / Vendored Scopes (seen and intentionally scoped out)
 
 | Scope | Contents | Why excluded from per-file documentation |
-|---|---|---|
+| --- | --- | --- |
 | `node_modules/` (root + workspaces) | Full third-party dependency tree | Vendored code; not owned by this repo. Version/risk review in §4.6. |
 | `.git/` | Git objects, refs, hooks | VCS internals, not runtime code |
 | `dist/`, `build/`, `*.tsbuildinfo` | Compiled TypeScript output | Regenerable via `npm run build`; git-ignored |
@@ -136,7 +140,7 @@ find . -type f \
 Every file belongs to exactly one row below. These counts drive the final reconciliation in §Coverage Confirmation.
 
 | # | Group | Count | Documented in |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | 1 | Root configs, manifests, infra (env, docker, PM2, CI, tsconfig, eslint, prettier, npmrc, gitignore) | 15 | §1.1 |
 | 2 | Root documentation & specs (`*.md` at root, incl. this file) | 13 | §1.2 |
 | 3 | `packages/shared` (package.json, tsconfig, tsbuildinfo, types.ts) | 4 | §1.3 |
@@ -409,6 +413,7 @@ Every file belongs to exactly one row below. These counts drive the final reconc
 - **Side effects:** None.
 
 ## 1.2 Root Documentation & Architecture Specifications (13 files)
+
 These markdown files are planning/spec/audit records rather than executable code. They are documented as a group with a one-line description of each, because none of them is an import dependency or runtime input; the executable behavior they describe is covered in the corresponding Phase-1 sections and §2–§5.
 
 ### `README.md`
@@ -1968,6 +1973,7 @@ These markdown files are planning/spec/audit records rather than executable code
 - **Notable edge cases / error handling:** Restores corrupted/missing snapshots cleanly by starting with fresh Y.Doc; deduplicates in-flight room initialization with `roomInitPromises`; shutdown uses bounded concurrency (`runWithConcurrency`) to prevent exhausting Postgres pool.
 
 ## 1.11 Server Test Suites & Test Harness (46 files)
+
 All server test files live in `apps/server/src/__tests__/` and run under Vitest (`vitest run`). Each test file guards a specific subsystem against regressions, race conditions, security vulnerabilities, or performance bottlenecks.
 
 ### `apps/server/src/__tests__/aiByoRoutes.test.ts`
@@ -3346,6 +3352,7 @@ All server test files live in `apps/server/src/__tests__/` and run under Vitest 
 - **Notable edge cases / error handling:** N/A
 
 ## 1.17 Generated Knowledge-Graph Artifacts & Tool Caches (35 files)
+
 The 35 files below are generated, ephemeral artifacts produced by development tools (specifically the Graphify knowledge-graph indexing skill and the Impeccable code review tool). They are not source code or runtime dependencies, are git-ignored or regenerable from repository source code, and are documented as a group per Phase-0 instructions.
 
 ### Graphify Output (`graphify-out/`, 34 files)
@@ -3656,7 +3663,7 @@ kodepad/
 ## 2.5 External Integrations
 
 | External System | Subsystem Owner | Mechanism / Protocol | Credentials / Config | Data Crossing Boundary |
-|---|---|---|---|---|
+| --- | --- | --- | --- | --- |
 | **Clerk Auth** | `services/clerk.ts`, `middleware/auth.ts`, `routes/webhooks.ts` | HTTPS REST & Svix Webhook | `CLERK_SECRET_KEY`, `CLERK_PUBLISHABLE_KEY`, `CLERK_WEBHOOK_SECRET` | User JWTs, profile claims (`sub`, `email`), user creation/deletion webhook events |
 | **Supabase (PostgreSQL 17)** | `services/supabase.ts`, `services/pgPool.ts` | HTTPS PostgREST & TCP SQL | `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `DATABASE_POOL_URL` | Application state, user accounts, rooms, permissions, snapshots, AI logs |
 | **Redis 7.4** | `services/redis.js`, `middleware/rateLimit.ts` | TCP Redis Protocol (`ioredis`) | `REDIS_URL` | Rate limit counters, room activity sorted sets, recording buffers, shadow Y.Docs, Pub/Sub events |
@@ -3677,28 +3684,28 @@ kodepad/
 ## 2.6 Configuration & Environment Variables Reference
 
 | Variable Name | Reading File | Purpose / Control | Default / Required | Exposure Level |
-|---|---|---|---|---|
+| --- | --- | --- | --- | --- |
 | `PORT` | `lib/config.ts` | HTTP/WS server listening port | `3001` (Optional) | Internal Server |
 | `NODE_ENV` | `lib/config.ts` | Environment mode (`development`, `production`, `test`) | `'development'` | Universal |
 | `CLIENT_ORIGIN` | `lib/config.ts` | Allowed CORS origin URL for client SPA | `'http://localhost:5173'` | Public / Server |
-| `TRUST_PROXY` | `lib/config.ts` | Express reverse-proxy trust depth (0–2) | `0` | Internal Server |
+| `TRUST_PROXY` | `lib/config.ts` | Express reverse-proxy trust depth (0 for local, 1 for Render/Droplet reverse proxy) | `0` | Internal Server |
 | `RATE_LIMIT_GLOBAL` | `lib/config.ts` | General API rate limit (requests/min) | `300` | Internal Server |
-| `RATE_LIMIT_SENSITIVE`| `lib/config.ts` | Sensitive endpoint rate limit (OTP, auth) | `10` | Internal Server |
+| `RATE_LIMIT_SENSITIVE` | `lib/config.ts` | Sensitive endpoint rate limit (OTP, auth) | `10` | Internal Server |
 | `RATE_LIMIT_PROXY` | `lib/config.ts` | Media/Spaces proxy rate limit | `120` | Internal Server |
 | `RATE_LIMIT_WEBHOOK` | `lib/config.ts` | Incoming webhook rate limit | `120` | Internal Server |
 | `CLERK_SECRET_KEY` | `lib/config.ts` | Clerk backend REST API authentication secret | **Required in Prod** | Secret (Server Only) |
-| `CLERK_PUBLISHABLE_KEY`| `lib/config.ts` | Clerk public publishable key | **Required in Prod** | Public Client |
+| `CLERK_PUBLISHABLE_KEY` | `lib/config.ts` | Clerk public publishable key | **Required in Prod** | Public Client |
 | `CLERK_WEBHOOK_SECRET` | `lib/config.ts` | Svix webhook signature verification secret | **Required in Prod** | Secret (Server Only) |
 | `ADMIN_CLERK_IDS` | `lib/config.ts` | Comma-separated list of platform admin Clerk IDs | `''` (Optional) | Secret (Server Only) |
 | `SUPABASE_URL` | `lib/config.ts` | Primary Supabase project HTTP API URL | **Required** | Public / Server |
 | `SUPABASE_ANON_KEY` | `lib/config.ts` | Supabase public anonymous client API key | **Required** | Public Client |
-| `SUPABASE_SERVICE_ROLE_KEY`| `lib/config.ts` | Supabase high-privilege service role API key | **Required** | Secret (Server Only) |
+| `SUPABASE_SERVICE_ROLE_KEY` | `lib/config.ts` | Supabase high-privilege service role API key | **Required** | Secret (Server Only) |
 | `SUPABASE_READ_URL` | `lib/config.ts` | Optional Supabase read replica HTTP URL | `SUPABASE_URL` | Secret (Server Only) |
 | `DATABASE_POOL_URL` | `lib/config.ts` | Direct Postgres connection string (PgBouncer) | `''` (Optional) | Secret (Server Only) |
 | `DATABASE_POOL_MAX` | `lib/config.ts` | Direct Postgres connection pool ceiling | `10` | Internal Server |
-| `REDIS_URL` | `lib/config.ts` | Redis connection URL | `'redis://localhost:6379'` | Secret (Server Only) |
+| `REDIS_URL` | `lib/config.ts` | Redis connection URL (`rediss://...` with TLS for Upstash) | `'redis://localhost:6379'` | Secret (Server Only) |
 | `SENTRY_DSN` | `lib/config.ts` | Sentry DSN endpoint URL | `''` (Optional) | Public / Server |
-| `NEW_RELIC_LICENSE_KEY`| `newrelic.cjs` | New Relic APM account license key | `''` (Optional) | Secret (Server Only) |
+| `NEW_RELIC_LICENSE_KEY` | `newrelic.cjs` | New Relic APM account license key | `''` (Optional) | Secret (Server Only) |
 | `JUDGE0_URL` | `lib/config.ts` | Self-hosted Judge0 CE API base URL | `'http://localhost:2358'` | Internal Server |
 | `JUDGE0_AUTH_TOKEN` | `lib/config.ts` | Judge0 API authentication token header | `''` (Optional) | Secret (Server Only) |
 | `GROQ_API_KEY` | `lib/config.ts` | Groq API authentication key | `''` (Optional) | Secret (Server Only) |
@@ -3713,13 +3720,14 @@ kodepad/
 | `SPACES_BUCKET` | `lib/config.ts` | Storage bucket name | `'kodepad-recordings'` | Internal Server |
 | `SPACES_CDN_URL` | `lib/config.ts` | Optional Edge CDN base URL for public recording segments | `''` (Optional) | Public / Server |
 | `MCP_ENABLED` | `lib/config.ts` | Global toggle for Model Context Protocol subsystem | `true` | Internal Server |
-| `MCP_ALLOW_USER_SERVERS`| `lib/config.ts` | Enables per-room custom HTTP/SSE MCP server endpoints | `false` | Internal Server |
+| `MCP_ALLOW_USER_SERVERS` | `lib/config.ts` | Enables per-room custom HTTP/SSE MCP server endpoints | `false` | Internal Server |
 
 ---
 
 ## 2.7 Build, Test, Execution & Deployment Pipeline
 
 ### Local Development Pipeline
+
 1. **Infra Startup:** `docker compose up -d` launches Postgres 17 (port 5432), PgBouncer (port 6432), and Redis 7.4 (port 6379). `docker compose -f docker-compose.judge0.yml up -d` boots Judge0 CE (port 2358).
 2. **Database Bootstrap:** `scripts/wait-for-services.sh` checks postgres and redis readiness → executes `npm run migrate` (`apps/server/src/db/migrate.ts`), locking DB and running SQL scripts in numerical order.
 3. **Application Boot:** `npm run dev` dispatches `concurrently` to launch:
@@ -3728,6 +3736,7 @@ kodepad/
    - Vite client development server with HMR (`apps/client` on port 5173)
 
 ### Verification & Testing Pipeline
+
 - **Type Checking:** `npm run typecheck` executes `tsc --noEmit` across all monorepo workspace packages (`packages/shared` → `apps/server` & `apps/client`).
 - **Linting & Formatting:** `npm run lint` runs ESLint static analysis across `.ts`/`.tsx` files; `npm run format:check` validates Prettier formatting.
 - **Server Unit & Integration Tests:** `npm run test:server` executes Vitest across 43 test suites (462 tests), utilizing in-memory mocks for Clerk, Supabase, Redis, Judge0, and AI providers. Environment defaults are isolated in `apps/server/vitest.config.ts` (including `GROQ_MODEL: 'llama3-70b-8192'`).
@@ -3737,13 +3746,17 @@ kodepad/
 ### Automated CI/CD Pipeline (GitHub Actions)
 
 #### 1. Continuous Integration (`.github/workflows/ci.yml`)
+
 Triggered automatically on pushes to `main`, `master`, `fix/*`, `feat/*`, and on pull requests:
+
 - **`Lint & Typecheck` Job:** Compiles `packages/shared`, executes `npm run typecheck`, and runs `npm run lint`.
 - **`Test Suite` Job:** Runs the full Vitest suite (499 tests) across `@kodepad/server` and `@kodepad/client` on Node.js 22 LTS.
 - **`Build Packages` Job:** Compiles `packages/shared` (tsc), `apps/server` (tsc), and bundles `apps/client` static assets via Vite (`apps/client/dist`).
 
 #### 2. Continuous Deployment to Vercel (`.github/workflows/deploy-vercel.yml`)
+
 Triggered on pushes to `main`/`master` (production) and pull requests (preview):
+
 - Uses the official Vercel CLI (`vercel pull`, `vercel build`, `vercel deploy`).
 - Skips cleanly if repository secrets (`VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID`) are unconfigured.
 
@@ -3752,11 +3765,14 @@ Triggered on pushes to `main`/`master` (production) and pull requests (preview):
 ### Production Frontend Deployment (Vercel)
 
 #### Architecture: Decoupled Edge Frontend & Stateful Backend
+
 - **Frontend (`apps/client`):** Hosted as a static Single Page Application (SPA) on Vercel's global Edge Network.
 - **Backend (`apps/server`):** Hosted on a stateful platform (DigitalOcean Droplet, Railway, Render, or VPS) managed via PM2 or Docker. Stateful hosting is mandatory because real-time collaborative editing relies on persistent WebSocket connections (`y-websocket` CRDT synchronization), which serverless functions terminate prematurely.
 
 #### Vercel Monorepo Configuration
+
 - **Root Configuration (`vercel.json`):**
+
   ```json
   {
     "$schema": "https://openapi.vercel.sh/vercel.json",
@@ -3766,33 +3782,70 @@ Triggered on pushes to `main`/`master` (production) and pull requests (preview):
     "installCommand": "npm install",
     "cleanUrls": true,
     "rewrites": [
+      { "source": "/api/:path*", "destination": "https://<your-backend-host>/api/:path*" },
       { "source": "/(.*)", "destination": "/index.html" }
     ]
   }
   ```
-- **Client SPA Routing:** SPA rewrites (`/(.*)` → `/index.html`) ensure deep links (e.g., `/room/:id`, `/profile`, `/signin`, `/signup`) do not return HTTP 404 on browser refresh.
+
+- **Client SPA Routing & API Reverse Proxy:** The `/api/:path*` rewrite routes REST calls transparently to the persistent backend (Render / VPS) avoiding cross-origin cookies or CORS complications, while SPA rewrites (`/(.*)` → `/index.html`) ensure deep links (e.g., `/room/:id`, `/profile`, `/signin`, `/signup`) do not return HTTP 404 on browser refresh.
 - **Client-Level Fallback (`apps/client/vercel.json`):** Supplies fallback rewrite rules when Vercel's Root Directory setting is pointed directly to `apps/client`.
-- **Decoupled Real-time WebSocket Routing (`VITE_WS_URL`):** Client hooks (`useYjs.ts`, `useChat.ts`, `useChallengeYjs.ts`) dynamically route WebSocket connections to `import.meta.env.VITE_WS_URL` when provided (e.g., `wss://api.ar07xd.com` or `wss://kodepad-server.up.railway.app`), falling back to the browser window origin in unified setups.
+- **Decoupled Real-time WebSocket Routing (`VITE_WS_URL`):** Client hooks (`useYjs.ts`, `useChat.ts`, `useChallengeYjs.ts`) dynamically route WebSocket connections to `import.meta.env.VITE_WS_URL` when provided (e.g., `wss://api.ar07xd.com` or `wss://kodepad-server.onrender.com`), falling back to the browser window origin in unified setups.
 
 #### Vercel Dashboard Monorepo Setup (Importing `client`)
+
 When importing the `Spyderzz/kodepad` repository in the Vercel dashboard:
+
 1. In the detected applications list (`kodepad / apps`), click **`Import single project ->`** next to **`client`** (Vite).
 2. Set **Project Name** to `ar07xd` (assigns default domain `ar07xd.vercel.app`).
 3. Set **Root Directory** to `apps/client` (keep "Include source files outside of the Root Directory" checked).
 4. Configure **Environment Variables**:
    - `VITE_CLERK_PUBLISHABLE_KEY`: Clerk authentication key (`pk_live_...` or `pk_test_...`).
-   - `VITE_WS_URL`: Persistent WebSocket server address (e.g. `wss://api.ar07xd.com`).
+   - `VITE_WS_URL`: Persistent WebSocket server address (e.g. `wss://kodepad-server.onrender.com` or `wss://api.ar07xd.com`).
 5. **Custom Domain (`ar07xd.com`):** Under Project Settings → Domains, bind `ar07xd.com` with DNS records (`A` record pointing to `76.76.21.21`, `CNAME` for `www` pointing to `cname.vercel-dns.com`).
 
 ---
 
+### Production Backend Deployment Pipeline (Render — PaaS / Free Tier)
+
+1. **Architecture & Service Model:** Hosted as a persistent Render Web Service (Node.js runtime) supporting long-lived WebSocket connections (`ws` / `y-websocket` CRDT synchronization) and Express HTTP REST endpoints.
+2. **Monorepo Settings:**
+   - **Root Directory:** Empty / `.` (must build from the repository root to resolve monorepo dependency `@kodepad/shared`).
+   - **Runtime:** `Node`
+   - **Build Command:**
+
+     ```bash
+     npm install --include=dev && npm run build -w packages/shared && npm run build -w apps/server
+     ```
+
+     > **Build Flag Note (`--include=dev`):** When `NODE_ENV=production` is set in the environment, npm skips `devDependencies` by default. Passing `--include=dev` is mandatory to guarantee `@types/express`, `@types/cors`, `@types/ws`, and `typescript` are installed so `tsc` compilation succeeds without declaration errors.
+   - **Start Command:** `npm run start -w apps/server`
+   - **Health Check Path:** `/api/v1/health` (actively tests Supabase connectivity, Redis ping, and PgBouncer pool status).
+3. **Build Isolation (`apps/server/tsconfig.json`):**
+   `apps/server/tsconfig.json` explicitly excludes test suites (`"exclude": ["src/__tests__", "**/*.test.ts"]`), ensuring Vitest test files are never compiled into the production `./dist` distribution bundle.
+4. **Environment Variables on Render:**
+   - `NODE_VERSION`: `22` (forces Node.js 22 LTS to satisfy `engines: { "node": ">=22.0.0" }`).
+   - `NODE_ENV`: `production`
+   - `TRUST_PROXY`: `1` (ensures Express rate limiting evaluates actual client IPs behind Render's reverse proxy).
+   - `CLIENT_ORIGIN`: Allowed Vercel origins (e.g. `https://ar07xd.vercel.app,https://ar07xd.com`).
+   - `REDIS_URL`: Managed Redis URL with TLS enabled (`rediss://default:<password>@<host>.upstash.io:6379`). Note the protocol prefix `rediss://` (double `s`) required by `ioredis` for TLS negotiation on Upstash.
+   - `CLERK_SECRET_KEY`, `CLERK_PUBLISHABLE_KEY`: Clerk authentication keys.
+   - `CLERK_WEBHOOK_SECRET`: Svix signing secret (`whsec_...`) matching the Clerk webhook endpoint (`https://<service>.onrender.com/api/v1/webhooks/clerk`).
+   - `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`: Supabase database credentials.
+5. **Cold-Start Mitigation (Keep-Alive Ping):**
+   Render free tier instances spin down after 15 minutes of inactivity. To prevent cold-boot delays (~30–50s) for real-time collaborative sessions, an external scheduler (e.g., [Cron-job.org](https://cron-job.org) or [UptimeRobot](https://uptimerobot.com)) executes a periodic `GET` request every 10 minutes to `https://<service>.onrender.com/api/v1/health`.
+
+---
+
 ### Production Backend Deployment Pipeline (DigitalOcean Droplet)
+
 1. **Build Step:** `npm run build` compiles `packages/shared`, builds `apps/server/dist/index.js`, and packages `apps/client/dist` static assets via Vite.
 2. **Process Management:** PM2 executes `ecosystem.config.cjs`, managing `apps/server/dist/index.js` under Node.js 22 LTS:
    - Configures `--max-old-space-size=1536` heap ceiling to fit 2GB Droplet limits.
    - Pre-loads New Relic APM monitoring (`-r newrelic`).
    - Sets `kill_timeout: 15000` (15 seconds), giving `yjsHandler.flushAllRooms()` sufficient time to flush in-memory Yjs documents, shadow docs, and pending chat queues to Supabase before SIGKILL.
 3. **CORS Allowlist:** In `apps/server/.env`, set `CLIENT_ORIGIN` to accept the Vercel origins:
+
    ```env
    CLIENT_ORIGIN=https://ar07xd.vercel.app,https://ar07xd.com,https://www.ar07xd.com
    ```
@@ -3800,7 +3853,7 @@ When importing the `Spyderzz/kodepad` repository in the Vercel dashboard:
 # Phase 3 — Comprehensive Feature Catalog
 
 | Feature Name | Description | Key Implementing Files (Entry → Logic → DB) | Configuration / Feature Gate |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | **Real-time Collaborative Code Editing** | Multi-cursor real-time code editing using Yjs CRDTs over WebSockets with offline IndexedDB fallback. | `apps/client/src/components/editor/MonacoEditor.tsx` → `apps/client/src/hooks/useYjs.ts` → `apps/server/src/ws/yjsHandler.ts` → `apps/server/src/db/migrations/001_rooms.sql` (`room_snapshots`) | Always Enabled |
 | **Line-Range Lock Enforcement** | Room owners can lock lines or line ranges (hard/soft) to prevent unauthorized concurrent edits. | `apps/client/src/components/editor/MonacoEditor.tsx` → `apps/server/src/routes/rooms.ts` → `apps/server/src/db/migrations/001_rooms.sql` (`line_locks`) | Room Owner Action |
 | **Spectator Anti-Cheat Delay** | In-memory FIFO delay buffer (5s–60s) delaying code edits and cursors for spectator connections to eliminate live stream-sniping. | `apps/client/src/pages/RoomPage.tsx` (`DelayIndicator`) → `apps/server/src/ws/spectatorDelay.ts` → `apps/server/src/ws/yjsHandler.ts` | Configured per room (`spectator_delay` column) |
@@ -3863,6 +3916,7 @@ When importing the `Spyderzz/kodepad` repository in the Vercel dashboard:
 3. **Database Row Level Security (RLS):**
    - Migration `016_audit_indexes_and_rls.sql` enables RLS across all public tables (`rooms`, `room_members`, `user_ai_keys`, `college_events`, etc.).
    - PostgREST direct client access is locked down; backend queries execute using the `service_role` key bypassing RLS via explicit policy:
+
      ```sql
      CREATE POLICY service_role_all ON <table> FOR ALL TO service_role USING (true) WITH CHECK (true);
      ```
@@ -3933,7 +3987,7 @@ When importing the `Spyderzz/kodepad` repository in the Vercel dashboard:
 ## 4.7 Attack Surface Summary Matrix
 
 | External Endpoint / Protocol | Access Control | Rate Limit Controls | Security Mitigations Applied |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `POST /api/v1/rooms` | Authenticated | Global (300/min) | Atomic SQL RPC `create_room_with_owner`; input length caps |
 | `GET /api/v1/rooms/:nanoid` | Optional Auth | Global (300/min) | Hides private room metadata from non-members |
 | `POST /api/v1/rooms/:nanoid/join` | Authenticated | Sensitive (10/min) | Validates invite code; atomic `use_count < max_uses` check |
@@ -3957,6 +4011,7 @@ When importing the `Spyderzz/kodepad` repository in the Vercel dashboard:
 ## 4.8 Security Findings, Vulnerabilities & Recommendations
 
 ### Finding 1 (SEC-01): User-Configured Custom MCP Servers SSRF Risk
+
 - **Severity:** Medium / High (Gated)
 - **Description:** Phase 5.8 introduces user-configured MCP servers stored in `rooms.mcp_overrides`. If enabled, the server connects outbound HTTP/SSE sockets to user-specified URLs.
 - **Current Mitigations:**
@@ -3967,12 +4022,14 @@ When importing the `Spyderzz/kodepad` repository in the Vercel dashboard:
 - **Recommendation:** Keep `MCP_ALLOW_USER_SERVERS=false` in production until a dedicated network egress proxy with private IP blocklists (blocking `127.0.0.1`, `169.254.169.254`, `10.0.0.0/8`) is provisioned.
 
 ### Finding 2 (SEC-02): Redis In-Memory Fallback on Failure
+
 - **Severity:** Low
 - **Description:** Rate limiting token bucket evaluations in `middleware/rateLimit.ts` support `fail_open: true` for general routes. During an unexpected Redis outage, rate limits will fail open, allowing unmetered traffic to reach PostgreSQL and AI providers.
 - **Current Mitigations:** Sensitive endpoints (`colleges/verify/*`) explicitly configure `fail_open: false`, returning HTTP 503 during Redis downtime.
 - **Recommendation:** Maintain a secondary in-memory sliding window rate limiter as a fallback when Redis is unreachable.
 
 ### Finding 3 (SEC-03): Long-Running AI SSE Connection Resource Limits
+
 - **Severity:** Low
 - **Description:** AI assistant streaming endpoints maintain long-lived HTTP SSE connections. If clients disconnect without closing TCP sockets cleanly, server resources could be tied up until the model finishes generation.
 - **Current Mitigations:** `req.on('close')` hooks into `AbortController` instances across `groq.ts`, `gemini.ts`, and `mcpOrchestrator.ts`, instantly terminating upstream LLM fetch requests and releasing stream reader locks.
@@ -3985,7 +4042,7 @@ When importing the `Spyderzz/kodepad` repository in the Vercel dashboard:
 ## File Count Reconciliation Matrix
 
 | Group | Category | Ground-Truth Count | Documented Count | Status |
-|---|---|---|---|---|
+| --- | --- | --- | --- | --- |
 | 1 | Root Configs & Manifests | 15 | 15 | Verified Complete (§1.1) |
 | 2 | Root Documentation & Specifications | 13 | 13 | Verified Complete (§1.2) |
 | 3 | Shared Package (`packages/shared`) | 4 | 4 | Verified Complete (§1.3) |
@@ -4007,4 +4064,5 @@ When importing the `Spyderzz/kodepad` repository in the Vercel dashboard:
 | **TOTAL** | **Full Repository Inventory** | **288** | **288** | **100% Reconciliation (0 Missing Files)** |
 
 ### Reconciliation Statement
+
 The ground-truth file inventory generated in Phase 0 was reconciled against all documented sections in this document. Every single file across root configurations, database migrations, server controllers, business services, MCP subsystems, WebSocket relays, test suites, client views, UI components, React hooks, and utility libraries is accounted for in detail.
