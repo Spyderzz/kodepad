@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { BrowserRouter, Routes, Route, Link, useLocation } from 'react-router-dom';
 import { SignedIn, SignedOut, UserButton, useAuth } from '@clerk/clerk-react';
+import { SpeedInsights } from '@vercel/speed-insights/react';
 import HomePage from './pages/HomePage.tsx';
 import CreateRoomPage from './pages/CreateRoomPage.tsx';
 import RoomPage from './pages/RoomPage.tsx';
@@ -257,6 +258,7 @@ export default function App() {
           <Route path="*" element={<NotFoundPage />} />
         </Routes>
       </AppShell>
+      <SpeedInsights />
     </BrowserRouter>
   );
 }
