@@ -28,6 +28,7 @@ export default defineConfig({
       SUPABASE_SERVICE_ROLE_KEY: 'mock-service-role-key-for-testing',
       JUDGE0_AUTH_TOKEN: 'mock-judge0-auth-token-for-testing',
       GROQ_API_KEY: 'mock-groq-key-for-testing',
+      GROQ_MODEL: 'llama3-70b-8192',
       RESEND_API_KEY: 'mock-resend-key-for-testing',
       GITHUB_TOKEN: 'mock-github-token-for-testing',
       GITHUB_CLIENT_ID: '',

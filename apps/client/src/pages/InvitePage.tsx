@@ -52,7 +52,7 @@ function StateIcon({ type }: { type: string }) {
     ),
   };
   return (
-    <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-surface-800/60 border border-surface-700/40">
+    <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-lg bg-surface-800 border border-surface-700">
       {icons[type] ?? null}
     </div>
   );
@@ -60,9 +60,8 @@ function StateIcon({ type }: { type: string }) {
 
 function InviteStateCard({ children }: { children: React.ReactNode }) {
   return (
-    <div className="relative flex h-full items-center justify-center overflow-hidden px-4">
-      <div className="absolute -top-32 left-1/2 h-80 w-80 -translate-x-1/2 rounded-full bg-brand-500/5 blur-[150px]" />
-      <div className="w-full max-w-md text-center">
+    <div className="flex h-full items-center justify-center px-4 bg-surface-950">
+      <div className="w-full max-w-md rounded-lg border border-surface-800 bg-surface-900 p-8 text-center">
         {children}
       </div>
     </div>
@@ -110,7 +109,7 @@ export default function InvitePage() {
   if (state.status === 'loading') {
     return (
       <InviteStateCard>
-        <div className="mx-auto mb-6 h-16 w-16 rounded-2xl bg-surface-800/60 border border-surface-700/40 animate-pulse" />
+        <div className="mx-auto mb-6 h-14 w-14 rounded-lg bg-surface-800 border border-surface-700 animate-pulse" />
         <div className="mx-auto mb-4 skeleton h-5 w-48" />
         <div className="mx-auto skeleton h-4 w-32" />
       </InviteStateCard>
@@ -126,11 +125,11 @@ export default function InvitePage() {
         <p className="mb-1 text-sm text-surface-300">
           {state.data.room_title ?? 'Untitled Room'}
         </p>
-        <p className="mb-6 text-xs text-surface-600">Redirecting to the room...</p>
+        <p className="mb-6 text-xs text-surface-500">Redirecting to the room...</p>
         {state.data.room_nanoid && (
           <Link
             to={`/room/${state.data.room_nanoid}`}
-            className="inline-flex items-center gap-2 rounded-xl bg-brand-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-brand-500 transition-all active:scale-[0.97]"
+            className="inline-flex items-center gap-2 rounded-lg bg-brand-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-brand-500 transition-colors"
           >
             Join Room
             <svg className="h-4 w-4" viewBox="0 0 16 16" fill="none">
@@ -151,7 +150,7 @@ export default function InvitePage() {
         <p className="mb-6 text-sm text-surface-500">
           This invite link has been revoked by the room owner.
         </p>
-        <Link to="/" className="inline-flex items-center gap-2 rounded-xl bg-surface-800/80 px-5 py-2.5 text-sm font-medium text-surface-300 hover:bg-surface-700/80 hover:text-white transition-colors">
+        <Link to="/" className="inline-flex items-center gap-2 rounded-lg bg-surface-800 px-5 py-2.5 text-sm font-medium text-surface-300 hover:bg-surface-700 hover:text-white transition-colors">
           Back to Home
         </Link>
       </InviteStateCard>
@@ -167,7 +166,7 @@ export default function InvitePage() {
         <p className="mb-6 text-sm text-surface-500">
           This invite link has expired. Ask the room owner for a new one.
         </p>
-        <Link to="/" className="inline-flex items-center gap-2 rounded-xl bg-surface-800/80 px-5 py-2.5 text-sm font-medium text-surface-300 hover:bg-surface-700/80 hover:text-white transition-colors">
+        <Link to="/" className="inline-flex items-center gap-2 rounded-lg bg-surface-800 px-5 py-2.5 text-sm font-medium text-surface-300 hover:bg-surface-700 hover:text-white transition-colors">
           Back to Home
         </Link>
       </InviteStateCard>
@@ -183,7 +182,7 @@ export default function InvitePage() {
         <p className="mb-6 text-sm text-surface-500">
           This invite link has reached its maximum number of uses.
         </p>
-        <Link to="/" className="inline-flex items-center gap-2 rounded-xl bg-surface-800/80 px-5 py-2.5 text-sm font-medium text-surface-300 hover:bg-surface-700/80 hover:text-white transition-colors">
+        <Link to="/" className="inline-flex items-center gap-2 rounded-lg bg-surface-800 px-5 py-2.5 text-sm font-medium text-surface-300 hover:bg-surface-700 hover:text-white transition-colors">
           Back to Home
         </Link>
       </InviteStateCard>
@@ -199,7 +198,7 @@ export default function InvitePage() {
         <p className="mb-6 text-sm text-surface-500">
           We couldn't find this invite. The link may be invalid or the room may have been deleted.
         </p>
-        <Link to="/" className="inline-flex items-center gap-2 rounded-xl bg-surface-800/80 px-5 py-2.5 text-sm font-medium text-surface-300 hover:bg-surface-700/80 hover:text-white transition-colors">
+        <Link to="/" className="inline-flex items-center gap-2 rounded-lg bg-surface-800 px-5 py-2.5 text-sm font-medium text-surface-300 hover:bg-surface-700 hover:text-white transition-colors">
           Back to Home
         </Link>
       </InviteStateCard>
@@ -214,7 +213,7 @@ export default function InvitePage() {
       <p className="mb-6 text-sm text-surface-500">{state.message}</p>
       <button
         onClick={() => { setState({ status: 'loading' }); fetchInvite(code ?? ''); }}
-        className="rounded-xl bg-surface-800/80 px-5 py-2.5 text-sm font-medium text-surface-300 hover:bg-surface-700/80 hover:text-white transition-colors"
+        className="rounded-lg bg-surface-800 px-5 py-2.5 text-sm font-medium text-surface-300 hover:bg-surface-700 hover:text-white transition-colors"
       >
         Try Again
       </button>

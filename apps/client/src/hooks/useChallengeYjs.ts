@@ -51,7 +51,9 @@ export function useChallengeYjs({ roomNanoid, candidateDbUserId }: UseChallengeY
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const host = window.location.hostname;
     const port = import.meta.env.DEV ? '3001' : (window.location.port ? window.location.port : '');
-    const base = `${protocol}//${host}${port ? `:${port}` : ''}/ws/challenge/${roomNanoid}`;
+    const defaultWsBase = `${protocol}//${host}${port ? `:${port}` : ''}`;
+    const wsBase = (import.meta.env.VITE_WS_URL || defaultWsBase).replace(/\/$/, '');
+    const base = `${wsBase}/ws/challenge/${roomNanoid}`;
 
     const connect = async () => {
       let token: string | null = null;

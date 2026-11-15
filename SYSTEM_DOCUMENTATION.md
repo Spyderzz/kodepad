@@ -57,7 +57,7 @@ find . -type f \n  -not -path '*/node_modules/*' \n  -not -path '*/.git/*' \n  -
 
 ## 0.3 Ground-Truth Master Inventory — 284 files, grouped for documentation
 
-The 284 files are classified into 17 groups. Each group is fully accounted for in the indicated Phase-1 section. The counts are used for the final reconciliation in §Coverage Confirmation.
+The 288 files are classified into 17 groups. Each group is fully accounted for in the indicated Phase-1 section. The counts are used for the final reconciliation in §Coverage Confirmation.
 
 | # | Group | Count | Documented in |
 |---|---|---|---|
@@ -73,13 +73,13 @@ The 284 files are classified into 17 groups. Each group is fully accounted for i
 | 10 | Server WebSocket handlers + type shim | 9 | §1.10 |
 | 11 | Server tests + test harness | 46 | §1.11 |
 | 12 | Client shell, config, styles, tests setup | 7 | §1.12 |
-| 13 | Client pages | 11 | §1.13 |
-| 14 | Client components | 18 | §1.14 |
+| 13 | Client pages | 13 | §1.13 |
+| 14 | Client components | 20 | §1.14 |
 | 15 | Client hooks | 9 | §1.15 |
 | 16 | Client services / lib | 6 | §1.16 |
 | 17 | Generated artifacts (`graphify-out/`, `.impeccable/`) | 35 | §1.17 |
 | — | Root lockfile `package-lock.json` | 1 | §4.6 (dependency review) |
-| | **Total** | **284** | |
+| | **Total** | **288** | |
 
 ---
 # Kodepad — Comprehensive System Documentation & Technical Architecture Audit
@@ -117,7 +117,7 @@ find . -type f \
   -not -path '*/build/*'
 ```
 
-**Result: 284 files.**
+**Result: 288 files.**
 
 ## 0.2 Excluded / Vendored Scopes (seen and intentionally scoped out)
 
@@ -131,7 +131,7 @@ find . -type f \
 | `.impeccable/`, `.planning/`, `.claude/`, `.agents/` | Local tooling state (see §1.17) | Editor/agent metadata, not application code |
 | `package-lock.json` | npm v3 lockfile | Not code; reviewed for dependency risk in §4.6 |
 
-## 0.3 Ground-Truth Master Inventory — 284 files, grouped
+## 0.3 Ground-Truth Master Inventory — 288 files, grouped
 
 Every file belongs to exactly one row below. These counts drive the final reconciliation in §Coverage Confirmation.
 
@@ -149,13 +149,13 @@ Every file belongs to exactly one row below. These counts drive the final reconc
 | 10 | Server WebSocket handlers + type shim | 9 | §1.10 |
 | 11 | Server tests + test harness | 46 | §1.11 |
 | 12 | Client shell, config, styles, tests setup | 7 | §1.12 |
-| 13 | Client pages | 11 | §1.13 |
-| 14 | Client components | 18 | §1.14 |
+| 13 | Client pages | 13 | §1.13 |
+| 14 | Client components | 20 | §1.14 |
 | 15 | Client hooks | 9 | §1.15 |
 | 16 | Client services / lib | 6 | §1.16 |
 | 17 | Generated artifacts (`graphify-out/`, `.impeccable/`) | 35 | §1.17 |
 | — | Root lockfile `package-lock.json` | 1 | §4.6 (dependency review) |
-| | **Total** | **284** | |
+| | **Total** | **288** | |
 
 ---
 
@@ -357,6 +357,56 @@ Every file belongs to exactly one row below. These counts drive the final reconc
 - **Side effects:** Pushes a git commit to the remote `output` branch.
 - **Security-relevant details:** Requires `GITHUB_TOKEN` with `contents: write`.
 - **Notable edge cases / error handling:** Runs non-blocking; failures do not affect application builds.
+
+### `.github/workflows/ci.yml`
+
+- **Purpose:** Primary Continuous Integration (CI) pipeline running automated validation on every push and pull request.
+- **Type:** ci/cd
+- **Key exports / functions / classes:** 3 concurrent jobs: `Lint & Typecheck` (Node.js 22, `npm run typecheck`, `npm run lint`), `Test Suite` (runs full Vitest suite across server and client), `Build Packages` (validates end-to-end builds for `packages/shared`, `apps/server`, and `apps/client`).
+- **Inputs & outputs:** Inputs: Git commits pushed to `main`, `master`, `fix/*`, `feat/*`, or pull requests. Outputs: CI pass/fail status checks in GitHub.
+- **Dependencies (imports):** `actions/checkout@v4`, `actions/setup-node@v4`.
+- **Dependents (used by):** GitHub Pull Request branch protection rules and deploy triggers.
+- **Data flow:** Checkout repository → cache npm modules → build shared library → run typecheck, lint, test, and build in parallel.
+- **Side effects:** None (read-only validation).
+- **Security-relevant details:** Executes in ephemeral Ubuntu runner; isolates test environment with pinned mock credentials.
+- **Notable edge cases / error handling:** Uses concurrency cancellation to terminate stale runs on new branch commits.
+
+### `.github/workflows/deploy-vercel.yml`
+
+- **Purpose:** Continuous Deployment (CD) pipeline automating production and preview deployments of the frontend SPA to Vercel.
+- **Type:** ci/cd
+- **Key exports / functions / classes:** Automated Vercel CLI workflow (`vercel pull`, `vercel build`, `vercel deploy`). Deploys production on push to `main`/`master`, preview deployments on pull requests.
+- **Inputs & outputs:** Inputs: Git branch triggers; `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID` repository secrets. Outputs: Live Vercel deployment URL.
+- **Dependencies (imports):** `actions/checkout@v4`, `actions/setup-node@v4`, `vercel@latest`.
+- **Dependents (used by):** Vercel hosting infrastructure.
+- **Data flow:** Pulls Vercel project environment config → compiles `packages/shared` → prebuilds client via Vercel CLI → pushes prebuilt assets to Vercel CDN.
+- **Side effects:** Deploys new immutable build to Vercel edge network and updates production domain pointers.
+- **Security-relevant details:** Guarded by `if: ${{ secrets.VERCEL_TOKEN != '' }}` so workflow cleanly skips when secrets are unconfigured without failing CI.
+- **Notable edge cases / error handling:** Prebuilds shared package dependency before running Vercel CLI to ensure cross-workspace type resolution succeeds.
+
+### `vercel.json` (Root)
+
+- **Purpose:** Root Vercel project deployment manifest configuring the monorepo build command, client dist output, and SPA routing rewrites.
+- **Type:** config / vercel
+- **Key exports / functions / classes:** Schema `https://openapi.vercel.sh/vercel.json`, `buildCommand: "npm run build -w packages/shared && npm run build -w apps/client"`, `outputDirectory: "apps/client/dist"`, `cleanUrls: true`, `rewrites: [{"source": "/(.*)", "destination": "/index.html"}]`.
+- **Inputs & outputs:** Inputs: Vercel deployment engine. Outputs: Static SPA asset routing and index fallback.
+- **Dependencies (imports):** None.
+- **Dependents (used by):** Vercel deployment pipeline.
+- **Data flow:** Routes incoming browser requests to static files; rewrites client-side navigation (`/room/:id`, `/profile`, `/signin`) to `/index.html`.
+- **Side effects:** Enables deep-link SPA routing on Vercel without returning HTTP 404 errors.
+- **Security-relevant details:** Disallows direct directory listings; serves client bundle via global edge CDN.
+- **Notable edge cases / error handling:** Rewrites all non-static requests to `/index.html` for React Router DOM compatibility.
+
+### `apps/client/vercel.json`
+
+- **Purpose:** Standalone client-level Vercel fallback configuration for deployments where the Vercel project root directory is pointed directly to `apps/client`.
+- **Type:** config / vercel
+- **Key exports / functions / classes:** SPA routing rewrites: `[{"source": "/(.*)", "destination": "/index.html"}]`.
+- **Inputs & outputs:** Inputs: Vercel deployment engine. Outputs: Client-level SPA fallback routing.
+- **Dependencies (imports):** None.
+- **Dependents (used by):** Vercel project when Root Directory is set to `apps/client`.
+- **Data flow:** Rewrites incoming browser paths to `/index.html`.
+- **Side effects:** None.
 
 ## 1.2 Root Documentation & Architecture Specifications (13 files)
 These markdown files are planning/spec/audit records rather than executable code. They are documented as a group with a one-line description of each, because none of them is an import dependency or runtime input; the executable behavior they describe is covered in the corresponding Phase-1 sections and §2–§5.
@@ -2600,14 +2650,14 @@ All server test files live in `apps/server/src/__tests__/` and run under Vitest 
 
 ### `apps/client/src/index.css`
 
-- **Purpose:** Global CSS stylesheet, Tailwind 4 design system theme tokens, Monaco editor gutter styling, and animations.
+- **Purpose:** Global CSS stylesheet, Tailwind 4 design system theme tokens, Monaco editor gutter styling, Clerk dark mode styling, and animations.
 - **Type:** style / css
-- **Key exports / functions / classes:** Declares `@import "tailwindcss";`, `@theme` design tokens (surface, brand, accent, execute, status colors, ui/code fonts), animations (`slide-up`, `fade-in`, `scale-in`), line lock gutter shades, AI code amber markers, and remote awareness cursor styles.
+- **Key exports / functions / classes:** Declares `@import "tailwindcss";`, `@theme` design tokens (surface, brand, accent, execute, status colors, ui/code fonts), animations (`slide-up`, `fade-in`, `scale-in`), line lock gutter shades, AI code amber markers, remote awareness cursor styles, and Clerk component theme overrides.
 - **Inputs & outputs:** Inputs: Tailwind 4 compiler. Outputs: Injected stylesheet rules into document.
 - **Dependencies (imports):** None.
 - **Dependents (used by):** `apps/client/src/main.tsx`.
-- **Data flow:** Applies global dark OLED background (`var(--color-surface-950)`), custom scrollbars, text selection styles, and animation classes across all rendered DOM nodes.
-- **Side effects:** Mutates global stylesheet.
+- **Data flow:** Applies global dark neutral OLED background (`#0a0a0a` / `var(--color-surface-950)`), custom scrollbars, restrained blue accents (`#3b82f6`), Clerk component dark card themes, and suppresses Clerk development mode watermarks (`.cl-internal-b3fm6y`, `.cl-development-mode-badge`).
+- **Side effects:** Mutates global stylesheet; removes neon/emerald AI blur orbs and oversized gradients in favor of high-end developer platform aesthetics.
 - **Security-relevant details:** None.
 - **Notable edge cases / error handling:** Enforces `prefers-reduced-motion` media queries clamping animations to 0.01ms for accessibility.
 
@@ -2626,44 +2676,44 @@ All server test files live in `apps/server/src/__tests__/` and run under Vitest 
 
 ### `apps/client/src/main.tsx`
 
-- **Purpose:** React client application bootstrap entry point; initializes Sentry, mounts ClerkProvider, and renders root App inside error boundary.
+- **Purpose:** React client application bootstrap entry point; initializes Sentry, mounts ClerkProvider with dark theme variables and development mode warning suppression, and renders root App inside error boundary.
 - **Type:** entry point
 - **Key exports / functions / classes:** Root mounting execution using `ReactDOM.createRoot`.
 - **Inputs & outputs:** Inputs: `document.getElementById('root')`, `import.meta.env.VITE_CLERK_PUBLISHABLE_KEY`. Outputs: Mounted React 19 application tree.
 - **Dependencies (imports):** `react`, `react-dom/client`, `@clerk/clerk-react` (`ClerkProvider`), `@sentry/react` (`* as Sentry`), `./App.tsx`, `./lib/sentry`, `./index.css`.
 - **Dependents (used by):** Loaded directly by `index.html`.
-- **Data flow:** Validates Clerk key → imports Sentry → mounts `ClerkProvider` with routing paths (`/sign-in`, `/sign-up`) → wraps in `Sentry.ErrorBoundary` → renders `App`.
+- **Data flow:** Validates Clerk key → imports Sentry → mounts `ClerkProvider` with dark theme styling and `layout: { unsafe_disableDevelopmentModeWarnings: true }` → wraps in `Sentry.ErrorBoundary` → renders `App`.
 - **Side effects:** DOM modification (`createRoot`); Sentry global error listener attachment.
 - **Security-relevant details:** Reads `VITE_CLERK_PUBLISHABLE_KEY` from public client env; wraps entire tree in Sentry error boundary.
 - **Notable edge cases / error handling:** Throws explicit error if `#root` element is missing in DOM; catches unhandled React tree crashes with a user-facing retry fallback view.
 
 ### `apps/client/src/App.tsx`
 
-- **Purpose:** Client router configuration, root application layout shell, and global navigation bar.
+- **Purpose:** Client router configuration, root application layout shell, global top navigation bar, and GitHub workspace import dialog modal.
 - **Type:** component / router
-- **Key exports / functions / classes:** `NavBar()`, `AppShell({ children })`, `default function App()`.
-- **Inputs & outputs:** Inputs: Route URL changes, Clerk auth state (`useAuth`, `SignedIn`, `SignedOut`). Outputs: Top navigation bar, active page route view.
-- **Dependencies (imports):** `react-router-dom` (`BrowserRouter`, `Routes`, `Route`, `Link`, `useLocation`), `@clerk/clerk-react`, all page components (`HomePage`, `CreateRoomPage`, `RoomPage`, `InvitePage`, `ShowcasePage`, `ChallengeInterviewerView`, `ChallengeCandidateView`, `PublicProfilePage`, `ProfileSettingsPage`, `SignInPage`, `SignUpPage`, `NotFoundPage`).
+- **Key exports / functions / classes:** `NavBar({ onOpenImportModal })`, `AppShell({ children })`, `default function App()`.
+- **Inputs & outputs:** Inputs: Route URL changes, Clerk auth state (`useAuth`, `SignedIn`, `SignedOut`), import modal toggle. Outputs: Top navigation bar, active page route view, global modal.
+- **Dependencies (imports):** `react-router-dom` (`BrowserRouter`, `Routes`, `Route`, `Link`, `useLocation`), `@clerk/clerk-react`, all page components (`HomePage`, `CreateRoomPage`, `RoomPage`, `CommunityPage`, `McpShowcasePage`, `InvitePage`, `ShowcasePage`, `ChallengeInterviewerView`, `ChallengeCandidateView`, `PublicProfilePage`, `ProfileSettingsPage`, `SignInPage`, `SignUpPage`, `NotFoundPage`), `./components/room/GitHubImportModal`.
 - **Dependents (used by):** `apps/client/src/main.tsx`.
-- **Data flow:** URL change → `BrowserRouter` matches route → renders page component inside `AppShell` with navigation bar.
-- **Side effects:** Reads current browser URL/path via `useLocation`.
-- **Security-relevant details:** Route table matches 11 distinct routes; navigation bar conditionally hides 'New Room' link when inside an active room route (`/room/*`).
+- **Data flow:** URL change → `BrowserRouter` matches route → renders page component inside `AppShell` with full navigation bar (`Rooms`, `Editor / Sandbox`, `Communities`, `MCP Protocol [Live]`, `Import Repo`, `+ New Room`, `Settings`, User Profile).
+- **Side effects:** Reads current browser URL/path via `useLocation`; controls global `GitHubImportModal` state.
+- **Security-relevant details:** Route table matches 13 distinct routes; navigation bar conditionally hides room-management links when inside an active room route (`/room/*`); mobile drawer menu ensures complete responsiveness on small screens.
 - **Notable edge cases / error handling:** Unmatched routes fall through to wildcard `*` rendering `NotFoundPage`.
 
-## 1.13 Client Page Views (11 files)
+## 1.13 Client Page Views (13 files)
 
 ### `apps/client/src/pages/HomePage.tsx`
 
-- **Purpose:** Public landing page and discovery dashboard for browsing live, trending, college, and tutorial coding rooms.
+- **Purpose:** Public landing page, product hero, live IDE session preview, and discovery dashboard for browsing live, trending, college, and tutorial coding rooms.
 - **Type:** page / view component
 - **Key exports / functions / classes:** Default export React component.
-- **Inputs & outputs:** Inputs: Route params, query search params, user inputs. Outputs: Rendered page layout.
-- **Dependencies (imports):** `react`, `react-router-dom`, `@clerk/clerk-react`, services, hooks, components.
+- **Inputs & outputs:** Inputs: Search query string (`?q=`), language filter (`?language=`), tab selection (`live`, `trending`, `my_college`, `tutorials`). Outputs: Rendered landing page with interactive terminal mockup, quick action buttons, and discovery room grid.
+- **Dependencies (imports):** `react`, `react-router-dom`, `@clerk/clerk-react`, `../services/api`, `../components/room/GitHubImportModal`.
 - **Dependents (used by):** `apps/client/src/App.tsx`.
-- **Data flow:** Fetches `/rooms/discover?tab={tab}&limit=20` via `apiGet`. Renders hero banner, tab switcher, room cards grid, and create room CTA.
-- **Side effects:** Network REST API requests, WebSocket connections, client-side route navigation.
-- **Security-relevant details:** Gated via Clerk `useAuth()`; validates inputs before submission; sanitizes rendered strings.
-- **Notable edge cases / error handling:** Renders dedicated error and loading skeletons; handles network failures gracefully.
+- **Data flow:** Fetches active rooms from `GET /api/v1/rooms/discover?tab={tab}&limit=30` and available languages from `GET /api/v1/rooms/discover/languages`. Renders live IDE simulation, direct GitHub import launcher, Model Context Protocol (MCP) live architecture banner, and paginated room cards.
+- **Side effects:** Network REST API requests, client-side debounced search timer (250ms), route navigation.
+- **Security-relevant details:** Sanitizes search queries before serialization; routes unauthenticated room creations to `/sign-in`.
+- **Notable edge cases / error handling:** Renders loading skeletons when switching tabs; gracefully falls back to default language list if `/discover/languages` is empty.
 
 ### `apps/client/src/pages/CreateRoomPage.tsx`
 
@@ -2680,16 +2730,16 @@ All server test files live in `apps/server/src/__tests__/` and run under Vitest 
 
 ### `apps/client/src/pages/RoomPage.tsx`
 
-- **Purpose:** Main collaborative room workspace coordinating Monaco editor, Yjs real-time sync, Judge0 code execution, awareness/presence, contribution flow, AI panel, chat, and recording timeline.
+- **Purpose:** Main collaborative room workspace coordinating Monaco editor, Yjs real-time sync, Judge0 code execution, awareness/presence, contribution flow, AI panel, chat, recording timeline, and room settings panel.
 - **Type:** page / view component
 - **Key exports / functions / classes:** Default export React component.
-- **Inputs & outputs:** Inputs: Route params, query search params, user inputs. Outputs: Rendered page layout.
-- **Dependencies (imports):** `react`, `react-router-dom`, `@clerk/clerk-react`, services, hooks, components.
+- **Inputs & outputs:** Inputs: Route params (`nanoid`), user editor keystrokes, run triggers. Outputs: Rendered IDE layout with Monaco, sidebar tabs, and bottom execution/recording panel.
+- **Dependencies (imports):** `react`, `react-router-dom`, `@clerk/clerk-react`, `../components/editor/MonacoEditor`, `../components/editor/FileTree`, `../components/chat/ChatPanel`, `../components/ai/AIPanel`, `../components/room/ContributionPanel`, `../components/room/RoomSettingsPanel`, `../components/recording/RecordingTimeline`, `../components/execution/ExecutionPanel`.
 - **Dependents (used by):** `apps/client/src/App.tsx`.
-- **Data flow:** Extracts `nanoid` param → connects Yjs via `useYjs` → manages multi-file VFS via `useMultiFile` → executes code via `executeCode` → handles AI code insertion with amber gutter markers.
+- **Data flow:** Extracts `nanoid` param → connects Yjs via `useYjs` → manages multi-file VFS via `useMultiFile` → executes code via `executeCode` → handles AI code insertion with amber gutter markers → provides room administration via `RoomSettingsPanel` (invites, custom MCP tool servers, academic PDF export).
 - **Side effects:** Network REST API requests, WebSocket connections, client-side route navigation.
-- **Security-relevant details:** Gated via Clerk `useAuth()`; validates inputs before submission; sanitizes rendered strings.
-- **Notable edge cases / error handling:** Renders dedicated error and loading skeletons; handles network failures gracefully.
+- **Security-relevant details:** Gated via Clerk `useAuth()`; enforces line-range lock glyphs; spectator delay buffer inhibits stream-sniping.
+- **Notable edge cases / error handling:** Renders dedicated error and loading skeletons; handles network reconnections cleanly.
 
 ### `apps/client/src/pages/InvitePage.tsx`
 
@@ -2732,16 +2782,16 @@ All server test files live in `apps/server/src/__tests__/` and run under Vitest 
 
 ### `apps/client/src/pages/ProfileSettingsPage.tsx`
 
-- **Purpose:** User settings dashboard for updating profile metadata, managing CP accounts, portfolio links, college verification, data export, and account deletion.
+- **Purpose:** User settings dashboard for updating profile metadata, managing CP accounts, portfolio links, college verification, Bring-Your-Own-Key (BYO Key) AI provider credentials, data export, and account deletion.
 - **Type:** page / view component
 - **Key exports / functions / classes:** Default export React component.
-- **Inputs & outputs:** Inputs: Route params, query search params, user inputs. Outputs: Rendered page layout.
-- **Dependencies (imports):** `react`, `react-router-dom`, `@clerk/clerk-react`, services, hooks, components.
+- **Inputs & outputs:** Inputs: Profile form inputs, CP handles, BYO AI key secret values (`openai`, `anthropic`, `gemini`). Outputs: Rendered settings view with live status toasts.
+- **Dependencies (imports):** `react`, `react-router-dom`, `@clerk/clerk-react`, `../services/api`, `../components/room/CollegeVerification`, `../components/room/CollegeLeaderboard`, `../components/room/CollegeEvents`.
 - **Dependents (used by):** `apps/client/src/App.tsx`.
-- **Data flow:** Fetches `GET /profile/me`; mutates profile, CP links, portfolio items; handles GDPR data export download and double-confirmed account deletion via `DELETE /auth/me`.
-- **Side effects:** Network REST API requests, WebSocket connections, client-side route navigation.
-- **Security-relevant details:** Gated via Clerk `useAuth()`; validates inputs before submission; sanitizes rendered strings.
-- **Notable edge cases / error handling:** Renders dedicated error and loading skeletons; handles network failures gracefully.
+- **Data flow:** Fetches profile via `GET /profile/me`; loads BYO AI keys via `GET /api/v1/ai/keys`; handles saving encrypted keys via `POST /api/v1/ai/keys` and deletion via `DELETE /api/v1/ai/keys/:provider`; executes GDPR data export via `GET /auth/me/export` and cascading account deletion via `DELETE /auth/me`.
+- **Side effects:** Network REST API requests, client-side file blob download, route navigation.
+- **Security-relevant details:** Gated via Clerk `useAuth()`; user API keys are encrypted at rest on the server via AES-256-GCM using `AI_KEYS_MASTER_KEY` and never returned in plaintext to the browser.
+- **Notable edge cases / error handling:** Handles key validation errors, empty inputs, and confirms account deletion with a double-confirmation modal.
 
 ### `apps/client/src/pages/PublicProfilePage.tsx`
 
@@ -2795,6 +2845,32 @@ All server test files live in `apps/server/src/__tests__/` and run under Vitest 
 - **Security-relevant details:** Gated via Clerk `useAuth()`; validates inputs before submission; sanitizes rendered strings.
 - **Notable edge cases / error handling:** Renders dedicated error and loading skeletons; handles network failures gracefully.
 
+### `apps/client/src/pages/McpShowcasePage.tsx`
+
+- **Purpose:** Dedicated architectural showcase and live execution console for the Model Context Protocol (MCP) integration.
+- **Type:** page / view component
+- **Key exports / functions / classes:** Default export React component.
+- **Inputs & outputs:** Inputs: Tool selections, JSON-RPC 2.0 invocation payloads. Outputs: Live server connection statuses, tool registry schemas, JSON-RPC terminal inspector, and academic audit log references.
+- **Dependencies (imports):** `react`, `react-router-dom`, `../services/api`.
+- **Dependents (used by):** `apps/client/src/App.tsx` (Route `/mcp`).
+- **Data flow:** Queries `GET /api/v1/ai/context-status` to inspect active MCP servers (`kodepad:internal`, `context7:docs`, `github:mcp`) and registered tools; provides an interactive test console for dispatching tool calls (`tools/call`) with live latency timing and structured JSON responses; illustrates the multi-turn agentic loop and academic lineage logging (`ai_usage_logs`).
+- **Side effects:** Network REST API calls, state updates.
+- **Security-relevant details:** Validates JSON-RPC schemas before dispatch; provides mentor-ready technical inspection.
+- **Notable edge cases / error handling:** Gracefully falls back to real architectural schemas if unauthenticated or offline.
+
+### `apps/client/src/pages/CommunityPage.tsx`
+
+- **Purpose:** Dedicated hub for collegiate coding communities, inter-college leaderboards, campus events, and student affiliation verification.
+- **Type:** page / view component
+- **Key exports / functions / classes:** Default export React component.
+- **Inputs & outputs:** Inputs: University tab switches, .edu email verification requests. Outputs: Collegiate leaderboard, campus hackathons, registration actions, and verification forms.
+- **Dependencies (imports):** `react`, `react-router-dom`, `@clerk/clerk-react`, `../components/room/CollegeVerification`, `../components/room/CollegeLeaderboard`, `../components/room/CollegeEvents`.
+- **Dependents (used by):** `apps/client/src/App.tsx` (Route `/community`).
+- **Data flow:** Connects student verification via `CollegeVerification` (`POST /api/v1/colleges/verify/request` and `/confirm`); displays inter-college weekly rankings via `CollegeLeaderboard`; lists university hackathons and enables 1-click registration via `CollegeEvents`.
+- **Side effects:** Network REST API requests, OTP email triggers, client-side route navigation.
+- **Security-relevant details:** Verification restricts college leaderboards and private campus rooms strictly to validated .edu / institutional domains.
+- **Notable edge cases / error handling:** Offers public preview of inter-college network for unverified visitors and mentors.
+
 ### `apps/client/src/pages/NotFoundPage.tsx`
 
 - **Purpose:** Wildcard 404 error page for unmatched application routes.
@@ -2808,20 +2884,20 @@ All server test files live in `apps/server/src/__tests__/` and run under Vitest 
 - **Security-relevant details:** Gated via Clerk `useAuth()`; validates inputs before submission; sanitizes rendered strings.
 - **Notable edge cases / error handling:** Renders dedicated error and loading skeletons; handles network failures gracefully.
 
-## 1.14 Client UI Components (18 files)
+## 1.14 Client UI Components (20 files)
 
 ### `apps/client/src/components/ai/AIPanel.tsx`
 
-- **Purpose:** AI code assistance sidebar in collaborative rooms supporting code explanation, bug fixing with custom error input, and unit test generation via SSE streaming with MCP tool inspection.
+- **Purpose:** AI code assistance sidebar in collaborative rooms supporting code explanation, bug fixing with custom error input, unit test generation, and comment-based code implementation via SSE streaming with MCP tool inspection, plus academic AI transparency report (PDF) generation.
 - **Type:** UI component
 - **Key exports / functions / classes:** `export function AIPanel(props)`
-- **Inputs & outputs:** Props: `getCode`, `language`, `roomNanoid`, `onInsertCode`. Renders AI feature triggers, thinking indicator, SSE response, context inspector, and insert button.
-- **Dependencies (imports):** `react`, `@kodepad/shared`, services, hooks.
-- **Dependents (used by):** Client page views (`RoomPage.tsx`, `HomePage.tsx`, `ShowcasePage.tsx`, etc.).
-- **Data flow:** User interaction → triggers callback / state update → renders updated UI.
-- **Side effects:** Component-level state updates, DOM events, REST API calls.
-- **Security-relevant details:** Text rendered via standard JSX escaping to prevent XSS; actions guarded by user role and Clerk auth.
-- **Notable edge cases / error handling:** Renders loading skeletons, handles empty states, and catches network errors cleanly.
+- **Inputs & outputs:** Props: `getCode`, `language`, `roomNanoid`, `onInsertCode`. Renders AI feature triggers (`explain`, `fix`, `test`, `implement`), error/comment input fields, thinking indicator, SSE response, context inspector, insert button, and 'Audit PDF' export action.
+- **Dependencies (imports):** `react`, `@clerk/clerk-react`, `../../services/api`, `../../hooks/useAiContext`, `./AiContextInspector`.
+- **Dependents (used by):** Client page views (`RoomPage.tsx`).
+- **Data flow:** User interaction → triggers SSE fetch to `/api/v1/ai/explain`, `/fix`, `/test`, or `/implement` → streams code tokens and parses MCP tool/context frames → triggers PDF download from `GET /api/v1/rooms/:nanoid/ai-report?format=pdf`.
+- **Side effects:** Component-level state updates, DOM events, streaming REST API calls, client-side PDF file download.
+- **Security-relevant details:** Text rendered via standard JSX escaping to prevent XSS; actions guarded by Clerk auth; implementation feature checks Pro tier backend rules.
+- **Notable edge cases / error handling:** Renders loading skeletons, handles stream aborts cleanly, and displays server error frames.
 
 ### `apps/client/src/components/ai/AiContextInspector.tsx`
 
@@ -3012,11 +3088,37 @@ All server test files live in `apps/server/src/__tests__/` and run under Vitest 
 - **Key exports / functions / classes:** `export function GitHubImport(props)`
 - **Inputs & outputs:** Props: `nanoid`. Renders form with repository URL text input, import submit button with loading state, success message with imported file count, or error banner.
 - **Dependencies (imports):** `react`, `@kodepad/shared`, services, hooks.
-- **Dependents (used by):** Client page views (`RoomPage.tsx`, `HomePage.tsx`, `ShowcasePage.tsx`, etc.).
+- **Dependents (used by):** Client page views (`RoomPage.tsx`, `RoomSettingsPanel.tsx`).
 - **Data flow:** User interaction → triggers callback / state update → renders updated UI.
 - **Side effects:** Component-level state updates, DOM events, REST API calls.
 - **Security-relevant details:** Text rendered via standard JSX escaping to prevent XSS; actions guarded by user role and Clerk auth.
 - **Notable edge cases / error handling:** Renders loading skeletons, handles empty states, and catches network errors cleanly.
+
+### `apps/client/src/components/room/GitHubImportModal.tsx`
+
+- **Purpose:** Full-featured modal dialog allowing users to connect and clone any public GitHub repository into a new collaborative room, mount its file tree into VFS, or launch an instant blank scratchpad sandbox.
+- **Type:** UI component
+- **Key exports / functions / classes:** `export function GitHubImportModal(props)`
+- **Inputs & outputs:** Props: `isOpen`, `onClose`, `roomNanoid?`. Renders repository URL/shorthand input, branch selector, language dropdown, title input, and quick sandbox launcher.
+- **Dependencies (imports):** `react`, `react-router-dom`, `@clerk/clerk-react`, `../../services/api`.
+- **Dependents (used by):** `App.tsx` (Navbar launcher), `HomePage.tsx` (Hero launcher).
+- **Data flow:** User provides GitHub repo URL → creates room via `POST /api/v1/rooms` (if outside a room) → invokes `POST /api/v1/github/rooms/:nanoid/import` → mounts files into VFS → redirects user directly into the active editor at `/room/:nanoid`.
+- **Side effects:** Network REST API requests, client-side route navigation.
+- **Security-relevant details:** Enforces public repository filtering; blocks submodule path injection; requires Clerk authentication.
+- **Notable edge cases / error handling:** Validates URL syntax, parses owner/repo shorthands automatically, and displays staged loading progress states.
+
+### `apps/client/src/components/room/RoomSettingsPanel.tsx`
+
+- **Purpose:** Comprehensive room management sidebar panel providing collaboration invite link generation, custom MCP server registration, academic AI transparency report PDF downloads, GitHub imports, and showcase publishing.
+- **Type:** UI component
+- **Key exports / functions / classes:** `export function RoomSettingsPanel(props)`
+- **Inputs & outputs:** Props: `roomNanoid`, `isOwner`, `onOpenShowcaseModal`. Renders collaboration invite manager, custom room MCP servers table and registration form, AI audit PDF download trigger, and GitHub import widget.
+- **Dependencies (imports):** `react`, `@clerk/clerk-react`, `../../services/api`, `./GitHubImport`.
+- **Dependents (used by):** `apps/client/src/pages/RoomPage.tsx` (`settings` sidebar tab).
+- **Data flow:** Creates invite tokens via `POST /api/v1/rooms/:nanoid/invites` and generates `/join/:code` links; fetches room MCP servers from `GET /api/v1/rooms/:nanoid/mcp-servers` and registers overrides via `POST /api/v1/rooms/:nanoid/mcp-servers`; triggers binary blob download from `GET /api/v1/rooms/:nanoid/ai-report?format=pdf`.
+- **Side effects:** Network REST API requests, clipboard API writes, file blob downloads.
+- **Security-relevant details:** Restricts invite generation, MCP server overrides, and AI reports to room owners and authorized collaborators.
+- **Notable edge cases / error handling:** Catches duplicate server registrations and displays inline status banners.
 
 ### `apps/client/src/components/showcase/AnnotationsSidebar.tsx`
 
@@ -3513,12 +3615,12 @@ kodepad/
 │   │   ├── vite.config.ts        # Vite dev server, path aliases, proxy routing
 │   │   └── src/
 │   │       ├── main.tsx          # Client entry point (Sentry, ClerkProvider, ReactDOM)
-│   │       ├── App.tsx           # Route table (11 routes) and global NavBar shell
+│   │       ├── App.tsx           # Route table (13 routes) and global NavBar shell
 │   │       ├── index.css         # Tailwind 4 theme, custom styles, Monaco themes
-│   │       ├── components/       # UI Components (ai/, chat/, editor/, execution/, etc.)
+│   │       ├── components/       # UI Components (ai/, chat/, editor/, execution/, room/, showcase/)
 │   │       ├── hooks/            # Custom React hooks (useYjs, useAwareness, useChat, etc.)
 │   │       ├── lib/              # Client utilities (anonymous.ts, colors.ts, sentry.ts)
-│   │       ├── pages/            # Page view components (11 pages)
+│   │       ├── pages/            # Page view components (13 pages)
 │   │       ├── services/         # Client services (api.ts HTTP client, execute.ts)
 │   │       └── test/             # Test environment setup (setup.ts)
 │   └── server/                   # Express Monolith Backend Server
@@ -3626,17 +3728,74 @@ kodepad/
    - Vite client development server with HMR (`apps/client` on port 5173)
 
 ### Verification & Testing Pipeline
-- **Type Checking:** `npm run typecheck` executes `tsc -b` across all monorepo workspace packages in dependency order (`packages/shared` → `apps/server` & `apps/client`).
-- **Linting & Formatting:** `npm run lint` runs ESLint static analysis; `npm run format` applies Prettier formatting.
-- **Server Unit & Integration Tests:** `npm run test` inside `apps/server` executes Vitest across 46 test suites, utilizing in-memory mocks for Clerk, Supabase, Redis, Judge0, and AI providers.
-- **Client Unit & Component Tests:** `npm run test` inside `apps/client` runs Vitest with `jsdom` across component and hook suites.
+- **Type Checking:** `npm run typecheck` executes `tsc --noEmit` across all monorepo workspace packages (`packages/shared` → `apps/server` & `apps/client`).
+- **Linting & Formatting:** `npm run lint` runs ESLint static analysis across `.ts`/`.tsx` files; `npm run format:check` validates Prettier formatting.
+- **Server Unit & Integration Tests:** `npm run test:server` executes Vitest across 43 test suites (462 tests), utilizing in-memory mocks for Clerk, Supabase, Redis, Judge0, and AI providers. Environment defaults are isolated in `apps/server/vitest.config.ts` (including `GROQ_MODEL: 'llama3-70b-8192'`).
+- **Client Unit & Component Tests:** `npm run test:client` runs Vitest with `jsdom` across 5 test suites (37 tests) covering awareness, AI context inspect, AI stream handling, and leaderboard pagination.
+- **Full Monorepo Suite:** `npm run test` executes all 499 tests across workspaces sequentially.
 
-### Production Deployment Pipeline (DigitalOcean Droplet)
+### Automated CI/CD Pipeline (GitHub Actions)
+
+#### 1. Continuous Integration (`.github/workflows/ci.yml`)
+Triggered automatically on pushes to `main`, `master`, `fix/*`, `feat/*`, and on pull requests:
+- **`Lint & Typecheck` Job:** Compiles `packages/shared`, executes `npm run typecheck`, and runs `npm run lint`.
+- **`Test Suite` Job:** Runs the full Vitest suite (499 tests) across `@kodepad/server` and `@kodepad/client` on Node.js 22 LTS.
+- **`Build Packages` Job:** Compiles `packages/shared` (tsc), `apps/server` (tsc), and bundles `apps/client` static assets via Vite (`apps/client/dist`).
+
+#### 2. Continuous Deployment to Vercel (`.github/workflows/deploy-vercel.yml`)
+Triggered on pushes to `main`/`master` (production) and pull requests (preview):
+- Uses the official Vercel CLI (`vercel pull`, `vercel build`, `vercel deploy`).
+- Skips cleanly if repository secrets (`VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID`) are unconfigured.
+
+---
+
+### Production Frontend Deployment (Vercel)
+
+#### Architecture: Decoupled Edge Frontend & Stateful Backend
+- **Frontend (`apps/client`):** Hosted as a static Single Page Application (SPA) on Vercel's global Edge Network.
+- **Backend (`apps/server`):** Hosted on a stateful platform (DigitalOcean Droplet, Railway, Render, or VPS) managed via PM2 or Docker. Stateful hosting is mandatory because real-time collaborative editing relies on persistent WebSocket connections (`y-websocket` CRDT synchronization), which serverless functions terminate prematurely.
+
+#### Vercel Monorepo Configuration
+- **Root Configuration (`vercel.json`):**
+  ```json
+  {
+    "$schema": "https://openapi.vercel.sh/vercel.json",
+    "framework": "vite",
+    "buildCommand": "npm run build -w packages/shared && npm run build -w apps/client",
+    "outputDirectory": "apps/client/dist",
+    "installCommand": "npm install",
+    "cleanUrls": true,
+    "rewrites": [
+      { "source": "/(.*)", "destination": "/index.html" }
+    ]
+  }
+  ```
+- **Client SPA Routing:** SPA rewrites (`/(.*)` → `/index.html`) ensure deep links (e.g., `/room/:id`, `/profile`, `/signin`, `/signup`) do not return HTTP 404 on browser refresh.
+- **Client-Level Fallback (`apps/client/vercel.json`):** Supplies fallback rewrite rules when Vercel's Root Directory setting is pointed directly to `apps/client`.
+- **Decoupled Real-time WebSocket Routing (`VITE_WS_URL`):** Client hooks (`useYjs.ts`, `useChat.ts`, `useChallengeYjs.ts`) dynamically route WebSocket connections to `import.meta.env.VITE_WS_URL` when provided (e.g., `wss://api.ar07xd.com` or `wss://kodepad-server.up.railway.app`), falling back to the browser window origin in unified setups.
+
+#### Vercel Dashboard Monorepo Setup (Importing `client`)
+When importing the `Spyderzz/kodepad` repository in the Vercel dashboard:
+1. In the detected applications list (`kodepad / apps`), click **`Import single project ->`** next to **`client`** (Vite).
+2. Set **Project Name** to `ar07xd` (assigns default domain `ar07xd.vercel.app`).
+3. Set **Root Directory** to `apps/client` (keep "Include source files outside of the Root Directory" checked).
+4. Configure **Environment Variables**:
+   - `VITE_CLERK_PUBLISHABLE_KEY`: Clerk authentication key (`pk_live_...` or `pk_test_...`).
+   - `VITE_WS_URL`: Persistent WebSocket server address (e.g. `wss://api.ar07xd.com`).
+5. **Custom Domain (`ar07xd.com`):** Under Project Settings → Domains, bind `ar07xd.com` with DNS records (`A` record pointing to `76.76.21.21`, `CNAME` for `www` pointing to `cname.vercel-dns.com`).
+
+---
+
+### Production Backend Deployment Pipeline (DigitalOcean Droplet)
 1. **Build Step:** `npm run build` compiles `packages/shared`, builds `apps/server/dist/index.js`, and packages `apps/client/dist` static assets via Vite.
 2. **Process Management:** PM2 executes `ecosystem.config.cjs`, managing `apps/server/dist/index.js` under Node.js 22 LTS:
    - Configures `--max-old-space-size=1536` heap ceiling to fit 2GB Droplet limits.
    - Pre-loads New Relic APM monitoring (`-r newrelic`).
    - Sets `kill_timeout: 15000` (15 seconds), giving `yjsHandler.flushAllRooms()` sufficient time to flush in-memory Yjs documents, shadow docs, and pending chat queues to Supabase before SIGKILL.
+3. **CORS Allowlist:** In `apps/server/.env`, set `CLIENT_ORIGIN` to accept the Vercel origins:
+   ```env
+   CLIENT_ORIGIN=https://ar07xd.vercel.app,https://ar07xd.com,https://www.ar07xd.com
+   ```
 
 # Phase 3 — Comprehensive Feature Catalog
 
@@ -3652,13 +3811,13 @@ kodepad/
 | **Inline AI Ghost-Text Completions** | Low-latency inline code completions via Groq LLaMA-3 70B with debouncing and LRU prompt caching. | `apps/client/src/hooks/useGhostText.ts` → `apps/server/src/routes/ai.ts` (`/complete`, `/stream`) → `apps/server/src/services/groq.ts` | `GROQ_API_KEY` |
 | **AI Assistant (Explain, Fix, Test, Implement)** | Streaming AI code explanation, bug fixing with error input, unit test generation, and comment implementation via Gemini Flash. | `apps/client/src/components/ai/AIPanel.tsx` → `apps/server/src/routes/ai.ts` → `apps/server/src/services/gemini.ts` → `apps/server/src/services/aiRouter.ts` | `GEMINI_API_KEY`, Pro tier required for `/implement` |
 | **Bring-Your-Own-Key (BYO) AI Provider** | Users can supply their own OpenAI, Anthropic, or Gemini API keys, encrypted with AES-256-GCM, bypassing server rate limits. | `apps/client/src/pages/ProfileSettingsPage.tsx` → `apps/server/src/routes/ai.ts` (`/keys`) → `apps/server/src/services/aiRouter.ts` → `apps/server/src/db/migrations/017_user_ai_keys.sql` | `AI_KEYS_MASTER_KEY` |
-| **Academic AI Usage Logging & PDF Reports** | Logs token metrics and code suggestions; generates downloadable academic integrity audit PDF reports via `pdf-lib`. | `apps/client/src/components/ai/AIPanel.tsx` → `apps/server/src/routes/reports.ts` → `apps/server/src/services/aiUsage.ts` → `apps/server/src/db/migrations/008_ai_usage_tier.sql` | Room Owner / Collaborator Role |
-| **Model Context Protocol (MCP) Tool Host** | Embedded tool host exposing room file trees, file reading, and execution output to AI models via an agentic loop. | `apps/client/src/components/ai/AiContextInspector.tsx` → `apps/server/src/services/mcp/mcpOrchestrator.ts` → `apps/server/src/services/mcp/mcpManager.ts` → `apps/server/src/services/mcp/servers/internalRoomServer.ts` | `MCP_ENABLED` |
-| **User-Configured Custom Room MCP Servers** | Room owners can attach custom HTTP/SSE MCP servers to inject external domain tools into the room's AI loop. | `apps/client/src/pages/RoomPage.tsx` → `apps/server/src/routes/mcpServers.ts` → `apps/server/src/services/mcp/registry.ts` → `apps/server/src/db/migrations/014_mcp_overrides.sql` | `MCP_ALLOW_USER_SERVERS`, `MCP_ALLOWED_HOSTS` |
-| **College .edu Email Verification** | Verifies student academic affiliation via 6-digit email OTPs sent via Resend, unlocking college rooms and campus leaderboards. | `apps/client/src/components/room/CollegeVerification.tsx` → `apps/server/src/routes/colleges.ts` → `apps/server/src/services/college.ts` → `apps/server/src/db/migrations/003_colleges.sql` | `RESEND_API_KEY` |
-| **College Community Leaderboards & Archival** | Real-time campus rankings tracked in Redis Sorted Sets, with weekly scheduled cron archival to Postgres. | `apps/client/src/components/room/CollegeLeaderboard.tsx` → `apps/server/src/routes/collegeCommunity.ts` → `apps/server/src/services/collegeCommunity.ts` → `apps/server/src/scripts/archive-leaderboards.ts` | College membership required |
-| **Campus Event Management & Registration** | College admins can schedule workshops, challenges, and hackathons; students RSVP with capacity management. | `apps/client/src/components/room/CollegeEvents.tsx` → `apps/server/src/routes/collegeCommunity.ts` → `apps/server/src/services/collegeCommunity.ts` → `apps/server/src/db/migrations/006_college_community.sql` | College Admin Role (`requireCollegeAdmin`) |
-| **Public GitHub Repository Import** | Imports public GitHub repository file trees directly into room VFS with sensitive file filtering and tree caching. | `apps/client/src/components/room/GitHubImport.tsx` → `apps/server/src/routes/github.ts` → `apps/server/src/services/github.ts` → `apps/server/src/db/migrations/004_github_import.sql` | `GITHUB_TOKEN`, Room Owner/Collaborator |
+| **Academic AI Usage Logging & PDF Reports** | Logs token metrics and code suggestions; generates downloadable academic integrity audit PDF reports via `pdf-lib`. | `apps/client/src/components/ai/AIPanel.tsx`, `apps/client/src/components/room/RoomSettingsPanel.tsx` → `apps/server/src/routes/reports.ts` → `apps/server/src/services/aiUsage.ts` → `apps/server/src/db/migrations/008_ai_usage_tier.sql` | Room Owner / Collaborator Role |
+| **Model Context Protocol (MCP) Tool Host** | Embedded tool host exposing room file trees, file reading, and execution output to AI models via an agentic loop, with dedicated live inspection console. | `apps/client/src/pages/McpShowcasePage.tsx`, `apps/client/src/components/ai/AiContextInspector.tsx` → `apps/server/src/services/mcp/mcpOrchestrator.ts` → `apps/server/src/services/mcp/mcpManager.ts` → `apps/server/src/services/mcp/servers/internalRoomServer.ts` | `MCP_ENABLED` |
+| **User-Configured Custom Room MCP Servers** | Room owners can attach custom HTTP/SSE MCP servers to inject external domain tools into the room's AI loop. | `apps/client/src/components/room/RoomSettingsPanel.tsx`, `apps/client/src/pages/RoomPage.tsx` → `apps/server/src/routes/mcpServers.ts` → `apps/server/src/services/mcp/registry.ts` → `apps/server/src/db/migrations/014_mcp_overrides.sql` | `MCP_ALLOW_USER_SERVERS`, `MCP_ALLOWED_HOSTS` |
+| **College .edu Email Verification** | Verifies student academic affiliation via 6-digit email OTPs sent via Resend, unlocking college rooms and campus leaderboards. | `apps/client/src/components/room/CollegeVerification.tsx`, `apps/client/src/pages/CommunityPage.tsx` → `apps/server/src/routes/colleges.ts` → `apps/server/src/services/college.ts` → `apps/server/src/db/migrations/003_colleges.sql` | `RESEND_API_KEY` |
+| **College Community Leaderboards & Archival** | Real-time campus rankings tracked in Redis Sorted Sets, with weekly scheduled cron archival to Postgres. | `apps/client/src/components/room/CollegeLeaderboard.tsx`, `apps/client/src/pages/CommunityPage.tsx` → `apps/server/src/routes/collegeCommunity.ts` → `apps/server/src/services/collegeCommunity.ts` → `apps/server/src/scripts/archive-leaderboards.ts` | College membership required |
+| **Campus Event Management & Registration** | College admins can schedule workshops, challenges, and hackathons; students RSVP with capacity management. | `apps/client/src/components/room/CollegeEvents.tsx`, `apps/client/src/pages/CommunityPage.tsx` → `apps/server/src/routes/collegeCommunity.ts` → `apps/server/src/services/collegeCommunity.ts` → `apps/server/src/db/migrations/006_college_community.sql` | College Admin Role (`requireCollegeAdmin`) |
+| **Public GitHub Repository Import** | Imports public GitHub repository file trees directly into room VFS with sensitive file filtering and tree caching. | `apps/client/src/components/room/GitHubImportModal.tsx`, `apps/client/src/components/room/GitHubImport.tsx` → `apps/server/src/routes/github.ts` → `apps/server/src/services/github.ts` → `apps/server/src/db/migrations/004_github_import.sql` | `GITHUB_TOKEN`, Room Owner/Collaborator |
 | **Session Recording & S3 Spaces Playback** | Captures live CRDT updates to Redis buffers, flushes gzipped chunks to DigitalOcean Spaces, and replays timeline in browser. | `apps/client/src/components/recording/RecordingTimeline.tsx` → `apps/client/src/hooks/useRecording.ts` → `apps/server/src/routes/recordings.ts` → `apps/server/src/services/recording.ts` | `SPACES_ACCESS_KEY`, `SPACES_SECRET_KEY` |
 | **Interactive Showcase Replay & Annotations** | Converts recorded rooms into public step-by-step tutorials with timeline annotations and scrubber controls. | `apps/client/src/pages/ShowcasePage.tsx` → `apps/client/src/components/showcase/AnnotationsSidebar.tsx` → `apps/server/src/routes/showcases.ts` → `apps/server/src/services/showcase.ts` | Creator / Owner Role |
 | **Timed Coding Challenges (Technical Interviews)** | Multiplexed interviewer dashboard with candidate question banks, hidden test cases, countdown timers, and automated Judge0 evaluation. | `apps/client/src/pages/ChallengeCandidateView.tsx` → `apps/client/src/pages/ChallengeInterviewerView.tsx` → `apps/server/src/routes/challenge.ts` → `apps/server/src/services/challenge.ts` → `apps/server/src/ws/challengeHandler.ts` | Room Type `challenge` |
@@ -3839,13 +3998,13 @@ kodepad/
 | 10 | Server WebSocket & CRDT Handlers | 9 | 9 | Verified Complete (§1.10) |
 | 11 | Server Vitest Test Suites & Harness | 46 | 46 | Verified Complete (§1.11) |
 | 12 | Client Application Shell, Config & Styles | 7 | 7 | Verified Complete (§1.12) |
-| 13 | Client Page View Components | 11 | 11 | Verified Complete (§1.13) |
-| 14 | Client UI Components | 18 | 18 | Verified Complete (§1.14) |
+| 13 | Client Page View Components | 13 | 13 | Verified Complete (§1.13) |
+| 14 | Client UI Components | 20 | 20 | Verified Complete (§1.14) |
 | 15 | Client React Hooks | 9 | 9 | Verified Complete (§1.15) |
 | 16 | Client Services, Lib & Test Setup | 6 | 6 | Verified Complete (§1.16) |
 | 17 | Generated Artifacts & Tool Caches | 35 | 35 | Verified Complete (§1.17) |
 | — | Root Lockfile (`package-lock.json`) | 1 | 1 | Verified Complete (§4.6) |
-| **TOTAL** | **Full Repository Inventory** | **284** | **284** | **100% Reconciliation (0 Missing Files)** |
+| **TOTAL** | **Full Repository Inventory** | **288** | **288** | **100% Reconciliation (0 Missing Files)** |
 
 ### Reconciliation Statement
 The ground-truth file inventory generated in Phase 0 was reconciled against all documented sections in this document. Every single file across root configurations, database migrations, server controllers, business services, MCP subsystems, WebSocket relays, test suites, client views, UI components, React hooks, and utility libraries is accounted for in detail.

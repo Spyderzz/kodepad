@@ -227,14 +227,14 @@ export default function ChallengeCandidateView() {
   return (
     <div className="flex h-full flex-col">
       {/* Top bar: title + timer */}
-      <div className="flex h-12 items-center justify-between border-b border-surface-800/60 bg-surface-950/90 px-4">
+      <div className="flex h-12 items-center justify-between border-b border-surface-800 bg-surface-950 px-4">
         <div className="flex items-center gap-3">
           <h1 className="text-sm font-semibold text-white">{room.title}</h1>
           <span className="text-[10px] text-surface-500">Challenge</span>
         </div>
         <div className="flex items-center gap-4">
           <span className="text-xs text-surface-400">Time remaining</span>
-          <span className={`font-mono text-lg tabular-nums ${remaining < 300 ? 'text-error' : 'text-white'}`}>
+          <span className={`font-mono text-lg tabular-nums ${remaining < 300 ? 'text-red-400' : 'text-white'}`}>
             {formatTime(remaining * 1000)}
           </span>
         </div>
@@ -248,15 +248,15 @@ export default function ChallengeCandidateView() {
       {/* Body */}
       <div className="flex flex-1 overflow-hidden">
         {/* Left: statement + question navigator */}
-        <div className="w-1/3 border-r border-surface-800/60 bg-surface-950 p-4 overflow-y-auto">
-          <h2 className="mb-2 text-sm font-semibold text-white">Challenge</h2>
+        <div className="w-1/3 border-r border-surface-800 bg-surface-950 p-4 overflow-y-auto">
+          <h2 className="mb-2 text-xs font-semibold uppercase tracking-wider text-surface-400">Challenge</h2>
           {questions.length > 1 && (
             <div className="mb-3 flex gap-1.5 flex-wrap">
               {questions.map((qq, i) => (
                 <button
                   key={qq.id}
                   onClick={() => handleQuestionChange(i)}
-                  className={`px-2 py-1 text-[10px] rounded ${i === currentQuestion ? 'bg-brand-600 text-white' : 'bg-surface-800 text-surface-400'}`}
+                  className={`px-2.5 py-1 text-xs rounded-md font-medium transition-colors ${i === currentQuestion ? 'bg-brand-600 text-white' : 'bg-surface-800 text-surface-400 hover:text-white'}`}
                 >
                   Q{i + 1}
                 </button>
@@ -291,7 +291,7 @@ export default function ChallengeCandidateView() {
           </div>
 
           {/* Execution controls */}
-          <div className="flex items-center gap-3 border-t border-surface-800/60 bg-surface-950 p-3">
+          <div className="flex items-center gap-3 border-t border-surface-800 bg-surface-950 p-3">
             <RunButton onRun={handleRun} isRunning={isRunning} />
             <button
               onClick={handleSubmit}

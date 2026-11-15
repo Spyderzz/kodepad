@@ -1,6 +1,7 @@
 /**
  * AIPanel — AI code assistance sidebar.
- * Explain, fix, and generate tests via SSE streaming.
+ * Explain, fix, generate tests, and implement from comment via SSE streaming.
+ * Exports Academic Integrity AI Transparency Reports (PDF).
  */
 import { useState, useRef, useCallback } from 'react';
 import { useAuth } from '@clerk/clerk-react';
@@ -20,7 +21,7 @@ interface AIPanelProps {
   onInsertCode?: (code: string) => void;
 }
 
-type AIFeature = 'explain' | 'fix' | 'test' | null;
+type AIFeature = 'explain' | 'fix' | 'test' | 'implement' | null;
 
 export function AIPanel({ getCode, language, roomNanoid, onInsertCode }: AIPanelProps) {
   const { isSignedIn } = useAuth();
@@ -29,6 +30,8 @@ export function AIPanel({ getCode, language, roomNanoid, onInsertCode }: AIPanel
   const [streaming, setStreaming] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState('');
+  const [commentMessage, setCommentMessage] = useState('');
+  const [exportingReport, setExportingReport] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const ctx = useAiContext();
   const { onToolFrame, onContextFrame, reset: ctxReset } = ctx;
@@ -46,7 +49,8 @@ export function AIPanel({ getCode, language, roomNanoid, onInsertCode }: AIPanel
       const token = await getSessionToken();
       const endpoint = feature === 'explain' ? '/api/v1/ai/explain'
         : feature === 'fix' ? '/api/v1/ai/fix'
-        : '/api/v1/ai/test';
+        : feature === 'test' ? '/api/v1/ai/test'
+        : '/api/v1/ai/implement';
 
       abortRef.current = new AbortController();
       const res = await fetch(endpoint, {
@@ -69,11 +73,6 @@ export function AIPanel({ getCode, language, roomNanoid, onInsertCode }: AIPanel
 
       const decoder = new TextDecoder();
       let fullText = '';
-      // Chunk boundaries are TCP's, not the stream's: a `data: {"token": "..."}`
-      // frame is routinely split across two reads. Whatever follows the last
-      // newline in a chunk is an incomplete line, and has to wait for the next
-      // one — parse it now and JSON.parse is handed half a payload, silently
-      // dropping the words it carried.
       let pending = '';
       let ended = false;
 
@@ -99,12 +98,10 @@ export function AIPanel({ getCode, language, roomNanoid, onInsertCode }: AIPanel
             fullText += parsed.token;
             setResponse(fullText);
           }
-          // A mid-stream failure arrives as a frame, not a status code, so without
-          // this the panel would present a truncated answer as a complete one.
           if (parsed.error) setError(parsed.error);
           if (parsed.done) return false;
         } catch {
-          // A whole line that still is not JSON — nothing recoverable in it.
+          // Incomplete line
         }
         return true;
       };
@@ -114,8 +111,6 @@ export function AIPanel({ getCode, language, roomNanoid, onInsertCode }: AIPanel
         pending += decoder.decode(value, { stream: !done });
 
         const lines = pending.split('\n');
-        // Hold the trailing fragment back for the next read. On the last read
-        // there is no next read, so what remains is all there is going to be.
         pending = done ? '' : (lines.pop() ?? '');
 
         for (const line of lines) {
@@ -136,9 +131,35 @@ export function AIPanel({ getCode, language, roomNanoid, onInsertCode }: AIPanel
     }
   }, [getCode, language, roomNanoid, onToolFrame, onContextFrame, ctxReset]);
 
+  async function handleDownloadReport() {
+    if (!roomNanoid) return;
+    setExportingReport(true);
+    setError(null);
+    try {
+      const token = await getSessionToken();
+      const res = await fetch(`/api/v1/rooms/${roomNanoid}/ai-report?format=pdf`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson.error?.message || `Download failed (${res.status})`);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `academic-ai-report-${roomNanoid.slice(0, 8)}.pdf`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError((err as Error).message || 'Failed to export AI report');
+    } finally {
+      setExportingReport(false);
+    }
+  }
+
   function handleInsert() {
     if (response && onInsertCode) onInsertCode(response);
-    // No acceptance tracking for now — server logs usage on stream completion.
   }
 
   function handleCancel() {
@@ -150,21 +171,39 @@ export function AIPanel({ getCode, language, roomNanoid, onInsertCode }: AIPanel
   return (
     <div className="flex h-full flex-col">
       {/* Header */}
-      <div className="flex h-9 items-center border-b border-surface-800/60 px-3">
+      <div className="flex h-9 items-center justify-between border-b border-surface-800/60 px-3">
         <span className="text-xs font-semibold text-surface-400">AI Assistant</span>
+        {roomNanoid && isSignedIn && (
+          <button
+            onClick={handleDownloadReport}
+            disabled={exportingReport}
+            title="Download Academic Integrity AI Audit Report (PDF)"
+            className="inline-flex items-center gap-1 rounded bg-surface-800/80 px-2 py-0.5 text-[10px] text-surface-300 hover:bg-surface-700 hover:text-white transition-colors disabled:opacity-40"
+          >
+            <svg className="h-3 w-3 text-brand-400" viewBox="0 0 16 16" fill="none">
+              <path d="M8 2v8m0 0l-3-3m3 3l3-3M3 13h10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+            <span>{exportingReport ? 'Generating...' : 'Audit PDF'}</span>
+          </button>
+        )}
       </div>
 
       {/* Feature buttons */}
-      <div className="flex gap-1.5 border-b border-surface-800/60 p-2.5">
-        {(['explain', 'fix', 'test'] as const).map((feat) => (
+      <div className="grid grid-cols-4 gap-1 border-b border-surface-800/60 p-2">
+        {(['explain', 'fix', 'test', 'implement'] as const).map((feat) => (
           <button
             key={feat}
             onClick={() => {
-              if (feat === 'fix') { setErrorMessage(''); streamAI('fix', { errorMessage: errorMessage || undefined }); }
-              else streamAI(feat);
+              if (feat === 'fix') {
+                setActiveFeature('fix');
+              } else if (feat === 'implement') {
+                setActiveFeature('implement');
+              } else {
+                streamAI(feat);
+              }
             }}
             disabled={!isSignedIn || streaming}
-            className={`flex-1 rounded-lg px-2 py-1.5 text-[10px] font-semibold uppercase tracking-wider transition-all ${
+            className={`rounded px-1.5 py-1 text-[10px] font-semibold uppercase tracking-wider transition-all truncate ${
               activeFeature === feat
                 ? 'bg-brand-600 text-white shadow-sm'
                 : 'bg-surface-800/60 text-surface-400 hover:bg-surface-700/60 hover:text-white'
@@ -177,13 +216,39 @@ export function AIPanel({ getCode, language, roomNanoid, onInsertCode }: AIPanel
 
       {/* Error input for fix */}
       {activeFeature === 'fix' && (
-        <div className="border-b border-surface-800/60 p-2.5">
+        <div className="border-b border-surface-800/60 p-2 space-y-1.5">
           <input
             value={errorMessage}
             onChange={(e) => setErrorMessage(e.target.value)}
-            placeholder="Describe the error (optional)..."
-            className="w-full rounded-lg bg-surface-800/60 px-2.5 py-1.5 text-xs text-white placeholder-surface-500 outline-none ring-1 ring-surface-700/60 focus:ring-brand-500/30"
+            placeholder="Error output / traceback (optional)..."
+            className="w-full rounded bg-surface-800/60 px-2 py-1 text-xs text-white placeholder-surface-500 outline-none ring-1 ring-surface-700/60 focus:ring-brand-500/30"
           />
+          <button
+            onClick={() => streamAI('fix', { errorMessage: errorMessage || undefined })}
+            disabled={streaming}
+            className="w-full rounded bg-brand-600 py-1 text-[10px] font-medium text-white hover:bg-brand-500 disabled:opacity-50"
+          >
+            Analyze & Fix Code
+          </button>
+        </div>
+      )}
+
+      {/* Comment input for implement */}
+      {activeFeature === 'implement' && (
+        <div className="border-b border-surface-800/60 p-2 space-y-1.5">
+          <input
+            value={commentMessage}
+            onChange={(e) => setCommentMessage(e.target.value)}
+            placeholder="Describe what to implement from comment..."
+            className="w-full rounded bg-surface-800/60 px-2 py-1 text-xs text-white placeholder-surface-500 outline-none ring-1 ring-surface-700/60 focus:ring-brand-500/30"
+          />
+          <button
+            onClick={() => streamAI('implement', { comment: commentMessage || undefined })}
+            disabled={streaming || !commentMessage.trim()}
+            className="w-full rounded bg-brand-600 py-1 text-[10px] font-medium text-white hover:bg-brand-500 disabled:opacity-50"
+          >
+            Generate Implementation
+          </button>
         </div>
       )}
 
@@ -192,7 +257,7 @@ export function AIPanel({ getCode, language, roomNanoid, onInsertCode }: AIPanel
         {!activeFeature && !streaming && (
           <div className="flex h-full items-center justify-center">
             <p className="text-center text-xs text-surface-600">
-              Select an option above to analyze your code.
+              Select an option above to analyze or generate code.
             </p>
           </div>
         )}
