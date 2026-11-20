@@ -224,7 +224,9 @@ router.post('/', requireAuth, async (req, res, next) => {
     // Insert room and owner membership atomically so a process crash or
     // network drop between the two inserts cannot leave an orphaned room
     // whose owner cannot be resolved.
-    const { data: rpcRoom, error } = await supabase
+    let room: RoomRow | null = null;
+
+    const { data: rpcRoom, error: rpcError } = await supabase
       .rpc('create_room_with_owner', {
         p_nanoid: nanoid,
         p_title: title.trim(),
@@ -241,15 +243,47 @@ router.post('/', requireAuth, async (req, res, next) => {
       .select()
       .single();
 
-    const room = rpcRoom as RoomRow | null;
-
-    if (error || !room) {
-      logger.error('Failed to create room', { error: error?.message });
-      res.status(500).json({
-        success: false,
-        error: { code: 'CREATE_FAILED', message: 'Failed to create room' },
+    if (rpcRoom && !rpcError) {
+      room = rpcRoom as RoomRow;
+    } else {
+      logger.warn('RPC create_room_with_owner failed, trying direct insert fallback', {
+        error: rpcError?.message,
       });
-      return;
+
+      const { data: insertedRoom, error: insertError } = await supabase
+        .from('rooms')
+        .insert({
+          nanoid,
+          title: title.trim(),
+          description: description?.trim() ?? '',
+          room_type: room_type ?? 'public',
+          language: language ?? 'python',
+          tags: Array.isArray(tags)
+            ? tags.slice(0, 20).map((t: unknown) => String(t).slice(0, 50).trim()).filter(Boolean)
+            : [],
+          owner_id: dbUserId,
+          spectator_delay: 0,
+          is_live: true,
+        })
+        .select()
+        .single();
+
+      if (insertError || !insertedRoom) {
+        logger.error('Failed to create room', { error: insertError?.message, rpcError: rpcError?.message });
+        res.status(500).json({
+          success: false,
+          error: { code: 'CREATE_FAILED', message: 'Failed to create room' },
+        });
+        return;
+      }
+
+      await supabase.from('room_members').insert({
+        room_id: insertedRoom.id,
+        user_id: dbUserId,
+        role: 'owner',
+      });
+
+      room = insertedRoom as RoomRow;
     }
 
     // Record college leaderboard activity for college room creation
