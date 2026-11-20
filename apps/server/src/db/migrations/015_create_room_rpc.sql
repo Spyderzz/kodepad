@@ -19,7 +19,7 @@ CREATE OR REPLACE FUNCTION create_room_with_owner(
   p_language TEXT,
   p_tags TEXT[],
   p_owner_id UUID,
-  p_spectator_delay INTEGER DEFAULT 0,
+  p_spectator_delay INTEGER DEFAULT 7,
   p_is_live BOOLEAN DEFAULT true
 ) RETURNS rooms
 LANGUAGE plpgsql

@@ -237,7 +237,7 @@ router.post('/', requireAuth, async (req, res, next) => {
           ? tags.slice(0, 20).map((t: unknown) => String(t).slice(0, 50).trim()).filter(Boolean)
           : [],
         p_owner_id: dbUserId,
-        p_spectator_delay: 0,
+        p_spectator_delay: 7,
         p_is_live: true,
       })
       .select()
@@ -262,7 +262,7 @@ router.post('/', requireAuth, async (req, res, next) => {
             ? tags.slice(0, 20).map((t: unknown) => String(t).slice(0, 50).trim()).filter(Boolean)
             : [],
           owner_id: dbUserId,
-          spectator_delay: 0,
+          spectator_delay: 7,
           is_live: true,
         })
         .select()
