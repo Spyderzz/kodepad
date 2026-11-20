@@ -8,7 +8,8 @@
  */
 import type { IncomingMessage } from 'node:http';
 import type { WebSocket } from 'ws';
-import * as Y from 'yjs';
+import * as decoding from 'lib0/decoding';
+import { Y } from '../lib/yjs.js';
 import { setupWSConnection, getYDoc, docs as yDocs } from 'y-websocket/bin/utils';
 import type { WSSharedDoc } from 'y-websocket/bin/utils';
 import type { AwarenessUser, YjsUpdateOrigin } from '@kodepad/shared';
@@ -309,12 +310,55 @@ async function getOrCreateRoomDoc(roomNanoid: string, roomInfo: RoomInfo): Promi
   return init;
 }
 
+export function parseSnapshotBytes(ydocState: unknown): Uint8Array | null {
+  if (!ydocState) return null;
+
+  if (typeof ydocState === 'string') {
+    if (ydocState.startsWith('\\x')) {
+      const hex = ydocState.slice(2);
+      const rawBuf = Buffer.from(hex, 'hex');
+      try {
+        const parsed = JSON.parse(rawBuf.toString('utf8'));
+        if (parsed?.type === 'Buffer' && Array.isArray(parsed.data)) {
+          return new Uint8Array(parsed.data);
+        }
+      } catch {
+        // Raw binary buffer in hex
+        return new Uint8Array(rawBuf);
+      }
+      return new Uint8Array(rawBuf);
+    }
+    try {
+      return new Uint8Array(Buffer.from(ydocState, 'hex'));
+    } catch {
+      return null;
+    }
+  }
+
+  if (Buffer.isBuffer(ydocState)) {
+    return new Uint8Array(ydocState);
+  }
+
+  if (typeof ydocState === 'object') {
+    const obj = ydocState as Record<string, unknown>;
+    if (Array.isArray(obj.data)) {
+      return new Uint8Array(obj.data as number[]);
+    }
+    if (Array.isArray(ydocState)) {
+      return new Uint8Array(ydocState as number[]);
+    }
+  }
+
+  return null;
+}
+
 async function persistSnapshot(roomId: string, yDoc: Y.Doc): Promise<void> {
   const update = Y.encodeStateAsUpdate(yDoc);
+  const hex = '\\x' + Buffer.from(update).toString('hex');
   const { error } = await supabase.from('room_snapshots').upsert(
     {
       room_id: roomId,
-      ydoc_state: Buffer.from(update),
+      ydoc_state: hex,
       created_at: new Date().toISOString(),
     },
     { onConflict: 'room_id' },
@@ -357,11 +401,14 @@ async function initRoomDoc(roomNanoid: string, roomInfo: RoomInfo): Promise<Y.Do
     if (error) {
       logger.warn('Error fetching Yjs snapshot for restore', { error: error.message, room: roomNanoid });
     } else if (snapshot?.ydoc_state) {
-      // PostgREST hands BYTEA back as an Array of bytes; wrapping in Uint8Array
-      // copies them into a usable update buffer.
-      const restored = new Uint8Array(snapshot.ydoc_state as unknown as ArrayLike<number>);
-      Y.applyUpdate(yDoc, restored);
-      logger.info('Restored Yjs doc from snapshot', { room: roomNanoid });
+      const restored = parseSnapshotBytes(snapshot.ydoc_state);
+      if (restored && restored.length > 0) {
+        Y.applyUpdate(yDoc, restored);
+        if (spectatorDelay) {
+          Y.applyUpdate(spectatorDelay.getDelayedDoc(), restored);
+        }
+        logger.info('Restored Yjs doc from snapshot', { room: roomNanoid, bytes: restored.length });
+      }
     }
   } catch (err) {
     logger.warn('Failed to restore Yjs snapshot — starting fresh', {
@@ -508,6 +555,18 @@ export function handleYjsConnection(
     ws.on('close', () => {
       wsUsers.delete(ws);
       yjsRateLimits.delete(ws);
+
+      // If room is dirty and has 0 active sockets, persist snapshot immediately
+      const activeRoom = roomStates.get(roomNanoid);
+      if (activeRoom?.isDirty) {
+        const doc = yDocsMap.get(liveDocName(roomNanoid));
+        const numConns = (doc && 'conns' in doc && doc.conns instanceof Map) ? doc.conns.size : 0;
+        if (numConns <= 1) {
+          persistSnapshot(activeRoom.info.id, activeRoom.yDoc).catch((err) => {
+            logger.warn('Immediate snapshot on disconnect failed', { room: roomNanoid, error: (err as Error).message });
+          });
+        }
+      }
     });
 
     const conn = ws as unknown as Parameters<typeof setupWSConnection>[0];
@@ -529,6 +588,30 @@ export function handleYjsConnection(
           ws.close(4029, 'Rate limit exceeded');
           return;
         }
+
+        // Security enforcement: Spectators are read-only and cannot mutate CRDT document state
+        if (user.isSpectator) {
+          try {
+            const u8 = new Uint8Array(message);
+            const decoder = decoding.createDecoder(u8);
+            const messageType = decoding.readVarUint(decoder);
+            // messageSync = 0
+            if (messageType === 0) {
+              const syncType = decoding.readVarUint(decoder);
+              // messageYjsUpdate = 2
+              if (syncType === 2) {
+                logger.warn('Blocked document update from spectator', {
+                  room: roomNanoid,
+                  user: user.username,
+                });
+                return;
+              }
+            }
+          } catch {
+            // Malformed packet
+          }
+        }
+
         for (const listener of origMessageListeners) {
           listener(message);
         }

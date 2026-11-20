@@ -10,7 +10,7 @@
  * WS transport is tested in the rooms HTTP tests.
  */
 import { describe, it, expect } from 'vitest';
-import * as Y from 'yjs';
+import { Y } from '../lib/yjs.js';
 
 // ─── Helpers ──────────────────────────────────────────────────
 

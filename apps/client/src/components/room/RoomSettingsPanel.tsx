@@ -7,6 +7,7 @@ interface RoomSettingsPanelProps {
   roomNanoid: string;
   isOwner?: boolean;
   onOpenShowcaseModal: () => void;
+  onCloseRoom?: () => void;
 }
 
 interface RoomMcpServer {
@@ -24,7 +25,7 @@ interface RoomInvite {
   expires_at: string;
 }
 
-export function RoomSettingsPanel({ roomNanoid, isOwner = true, onOpenShowcaseModal }: RoomSettingsPanelProps) {
+export function RoomSettingsPanel({ roomNanoid, isOwner = true, onOpenShowcaseModal, onCloseRoom }: RoomSettingsPanelProps) {
   const { isSignedIn } = useAuth();
 
   // Invite states
@@ -365,6 +366,26 @@ export function RoomSettingsPanel({ roomNanoid, isOwner = true, onOpenShowcaseMo
           Publish Recording as Showcase →
         </button>
       </div>
+
+      {/* ─── 6. Danger Zone ──────────────────────────────────── */}
+      {isOwner && onCloseRoom && (
+        <div className="rounded-xl border border-rose-500/25 bg-rose-950/20 p-3.5 space-y-2">
+          <div className="flex items-center gap-2">
+            <span className="text-rose-400">⚠️</span>
+            <span className="font-semibold text-white text-xs">Danger Zone</span>
+          </div>
+          <p className="text-[11px] text-surface-400">
+            Permanently close this room. All participants will be disconnected and this room will no longer accept edits.
+          </p>
+          <button
+            type="button"
+            onClick={onCloseRoom}
+            className="w-full rounded-lg border border-rose-500/30 bg-rose-500/20 py-2 text-xs font-semibold text-rose-300 hover:bg-rose-500/30 hover:text-rose-200 transition-colors"
+          >
+            Close Room Permanently
+          </button>
+        </div>
+      )}
     </div>
   );
 }

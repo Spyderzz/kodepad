@@ -13,6 +13,12 @@ interface RoomCard {
   member_count: number;
   is_live: boolean;
   trending_score?: number;
+  owner?: {
+    id: string;
+    username: string;
+    display_name?: string | null;
+    avatar_url?: string | null;
+  } | null;
 }
 
 type Tab = 'live' | 'trending' | 'my_college' | 'tutorials';
@@ -494,6 +500,19 @@ export default function HomePage() {
                         {room.member_count}
                       </span>
                     </div>
+
+                    {room.owner && (
+                      <div className="flex items-center gap-1.5 mb-2 text-xs text-surface-400">
+                        {room.owner.avatar_url ? (
+                          <img src={room.owner.avatar_url} alt="" className="h-3.5 w-3.5 rounded-full object-cover" />
+                        ) : (
+                          <div className="h-3.5 w-3.5 rounded-full bg-brand-500/20 text-[9px] font-bold text-brand-400 flex items-center justify-center">
+                            {room.owner.username[0]?.toUpperCase()}
+                          </div>
+                        )}
+                        <span className="truncate text-surface-400 text-[11px]">by @{room.owner.username}</span>
+                      </div>
+                    )}
 
                     {room.description && (
                       <p className="mb-4 line-clamp-2 text-xs leading-relaxed text-surface-400">

@@ -11,7 +11,7 @@
  * only while the delayed doc is actually behind.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import * as Y from 'yjs';
+import { Y } from '../lib/yjs.js';
 
 // The logger schedules a write of its own, which would show up in the timer counts
 // these tests read to decide whether the delay is still ticking.

@@ -22,7 +22,7 @@ vi.mock('../services/recording.js', () => ({
   finalizeRecording: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock('y-websocket/bin/utils', async () => {
-  const Y = await import('yjs');
+  const { Y } = await import('../lib/yjs.js');
   return {
     setupWSConnection: vi.fn(),
     getYDoc: vi.fn(() => new Y.Doc()),

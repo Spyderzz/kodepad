@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import { useParams, Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '@clerk/clerk-react';
 import type { SpectatorState, SupportedLanguage, ExecutionResult } from '@kodepad/shared';
 import { useYjs } from '../hooks/useYjs';
@@ -19,7 +19,7 @@ import { AIPanel } from '../components/ai/AIPanel';
 import { RoomSettingsPanel } from '../components/room/RoomSettingsPanel';
 import { CreateShowcaseModal } from '../components/showcase/CreateShowcaseModal';
 import { executeCode } from '../services/execute';
-import { apiGet } from '../services/api';
+import { apiGet, apiPost } from '../services/api';
 
 type SidebarTab = 'chat' | 'ai' | 'contributions' | 'settings';
 
@@ -149,8 +149,19 @@ function McpStatusIndicator() {
 
 export default function RoomPage() {
   const { nanoid } = useParams<{ nanoid: string }>();
+  const navigate = useNavigate();
   const { isSignedIn, isLoaded } = useAuth();
-  const [isSpectator] = useState(false);
+  const isSpectator = isLoaded && !isSignedIn;
+  const [isOwner, setIsOwner] = useState(false);
+  const [roomOwner, setRoomOwner] = useState<{
+    id: string;
+    username: string;
+    display_name?: string | null;
+    avatar_url?: string | null;
+  } | null>(null);
+  const [showCloseModal, setShowCloseModal] = useState(false);
+  const [isClosingRoom, setIsClosingRoom] = useState(false);
+
   const sidebarBadgeTab = 'contributions' as SidebarTab;
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('chat');
   const [fileTreeCollapsed, setFileTreeCollapsed] = useState(false);
@@ -160,7 +171,8 @@ export default function RoomPage() {
   const [roomTitle, setRoomTitle] = useState('');
   const [roomType, setRoomType] = useState('public');
   const [selectedLanguage, setSelectedLanguage] = useState<SupportedLanguage>('python');
-  const [spectatorState] = useState<SpectatorState>({
+  const [error, setError] = useState<string | null>(null);
+  const [spectatorState, setSpectatorState] = useState<SpectatorState>({
     delay_seconds: 7, is_live: false, remaining_ms: 7000, total_delay_ms: 7000,
   });
 
@@ -170,15 +182,45 @@ export default function RoomPage() {
   useEffect(() => {
     if (!nanoid) return;
     let cancelled = false;
-    apiGet<{ title?: string; room_type?: string; language?: string }>(`/rooms/${nanoid}`)
+    apiGet<{
+      title?: string;
+      room_type?: string;
+      language?: string;
+      spectator_delay?: number;
+      closed_at?: string | null;
+      is_live?: boolean;
+      owner?: { id: string; username: string; display_name?: string | null; avatar_url?: string | null } | null;
+      is_owner?: boolean;
+    }>(`/rooms/${nanoid}`)
       .then((data) => {
         if (cancelled || !data) return;
+        if (data.closed_at || data.is_live === false) {
+          setError('This room has been closed by its creator.');
+          return;
+        }
         if (data.title) setRoomTitle(data.title);
         if (data.room_type) setRoomType(data.room_type);
         if (data.language) setSelectedLanguage(data.language as SupportedLanguage);
+        if (data.owner) setRoomOwner(data.owner);
+        if (typeof data.is_owner === 'boolean') {
+          setIsOwner(data.is_owner);
+        }
+        if (data.spectator_delay) {
+          setSpectatorState((prev) => ({
+            ...prev,
+            delay_seconds: data.spectator_delay ?? 7,
+            total_delay_ms: (data.spectator_delay ?? 7) * 1000,
+            remaining_ms: (data.spectator_delay ?? 7) * 1000,
+          }));
+        }
       })
-      .catch(() => {
-        // Silent fallback to defaults
+      .catch((err) => {
+        if (cancelled) return;
+        if (err.status === 401 || err.status === 403) {
+          setError(err.message || 'Authentication required for this room');
+        } else if (err.status === 404) {
+          setError('Room not found');
+        }
       });
     return () => { cancelled = true; };
   }, [nanoid]);
@@ -252,6 +294,10 @@ export default function RoomPage() {
 
   const handleRun = useCallback(async () => {
     if (isRunning) return;
+    if (isSpectator) {
+      setExecError('You are viewing this room as a guest. Please sign in to run code.');
+      return;
+    }
     const codeToRun = getCode();
     if (!codeToRun || codeToRun.trim().length === 0) {
       setExecError('Cannot execute empty code. Type or paste your code into the editor first.');
@@ -282,8 +328,21 @@ export default function RoomPage() {
     return () => window.removeEventListener('keydown', handler);
   }, [handleRun]);
 
-  const userRole = isSpectator ? 'spectator' : isSignedIn ? 'owner' : null;
+  const userRole = isOwner ? 'owner' : isSpectator ? 'spectator' : 'collaborator';
   const userId = null;
+
+  const handleCloseRoom = useCallback(async () => {
+    if (!isOwner || !nanoid || isClosingRoom) return;
+    setIsClosingRoom(true);
+    try {
+      await apiPost(`/rooms/${nanoid}/close`, {});
+      setShowCloseModal(false);
+      navigate('/');
+    } catch (err: unknown) {
+      setIsClosingRoom(false);
+      setError((err as Error).message || 'Failed to close room');
+    }
+  }, [isOwner, nanoid, isClosingRoom, navigate]);
 
   // ─── Error State ──────────────────────────────────────────
 
@@ -300,22 +359,43 @@ export default function RoomPage() {
     );
   }
 
-  // ─── Loading State ────────────────────────────────────────
-
+  // ─── Loading / Error States ────────────────────────────────
   const [loading] = useState(false);
-  const [error] = useState<string | null>(null);
 
   if (loading) return <RoomPageSkeleton />;
 
   if (error) {
+    const isAuthError = error.toLowerCase().includes('authentication') || error.toLowerCase().includes('sign in');
     return (
-      <div className="flex h-full items-center justify-center">
-        <div className="text-center">
-          <p className="mb-1 text-sm font-medium text-error">{error}</p>
-          <p className="mb-4 text-xs text-surface-500">Room not found or unavailable</p>
-          <Link to="/" className="inline-flex items-center gap-1.5 text-xs text-brand-400 hover:text-brand-300 transition-colors">
-            Back to home
-          </Link>
+      <div className="flex h-full items-center justify-center bg-surface-950 p-4">
+        <div className="text-center max-w-sm">
+          <div className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-xl bg-brand-500/10 border border-brand-500/20 text-brand-400">
+            <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+              <path d="M7 11V7a5 5 0 0110 0v4" />
+            </svg>
+          </div>
+          <p className="mb-1 text-sm font-semibold text-white">{error}</p>
+          <p className="mb-4 text-xs text-surface-400">
+            {isAuthError
+              ? 'This room requires authentication. Please sign in to join.'
+              : 'Room not found or no longer available.'}
+          </p>
+          {isAuthError ? (
+            <Link
+              to="/sign-in"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-brand-600 px-4 py-2 text-xs font-semibold text-white hover:bg-brand-500 transition-colors shadow-xs"
+            >
+              Sign In to Continue
+            </Link>
+          ) : (
+            <Link
+              to="/"
+              className="inline-flex items-center gap-1.5 text-xs text-brand-400 hover:text-brand-300 transition-colors"
+            >
+              Back to home
+            </Link>
+          )}
         </div>
       </div>
     );
@@ -351,6 +431,19 @@ export default function RoomPage() {
             </span>
           )}
 
+          {roomOwner && (
+            <div className="hidden lg:flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-surface-850 border border-surface-750/60 text-[11px] text-surface-400">
+              {roomOwner.avatar_url ? (
+                <img src={roomOwner.avatar_url} alt="" className="h-3.5 w-3.5 rounded-full object-cover" />
+              ) : (
+                <span className="h-3.5 w-3.5 rounded-full bg-brand-500/20 text-brand-400 flex items-center justify-center text-[9px] font-bold">
+                  {roomOwner.username[0]?.toUpperCase()}
+                </span>
+              )}
+              <span className="truncate max-w-[110px] text-surface-300">by @{roomOwner.username}</span>
+            </div>
+          )}
+
           <div className="h-4 w-px bg-surface-800 mx-1 hidden sm:block" />
 
           <LanguageSelector
@@ -362,6 +455,21 @@ export default function RoomPage() {
 
         {/* Right: Actions, Users, Run, Sync indicator */}
         <div className="flex items-center gap-2.5">
+          {/* Close Room Button (Creator Only) */}
+          {isOwner && (
+            <button
+              type="button"
+              onClick={() => setShowCloseModal(true)}
+              className="flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium text-rose-300 bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 transition-colors shadow-xs"
+              title="Close room permanently (creator only)"
+            >
+              <svg className="h-3 w-3" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2">
+                <path d="M12 4L4 12M4 4l8 8" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+              <span className="hidden sm:inline">Close Room</span>
+            </button>
+          )}
+
           {/* Replay Scrubber Toggle Button */}
           {!isSpectator && (
             <button
@@ -385,7 +493,7 @@ export default function RoomPage() {
           {isLoaded && !isSignedIn && <SignUpCtaBadge />}
           {isSpectator && <DelayIndicator state={spectatorState} />}
           <RemoteUserAvatars users={remoteUsers} />
-          <RunButton onRun={handleRun} isRunning={isRunning} />
+          <RunButton onRun={handleRun} isRunning={isRunning} disabled={isSpectator} />
           <McpStatusIndicator />
 
           {/* Real-time WebSocket connection pulse dot */}
@@ -413,6 +521,7 @@ export default function RoomPage() {
           onFileDelete={(path) => deleteFile(path)}
           collapsed={fileTreeCollapsed}
           onToggle={() => setFileTreeCollapsed(!fileTreeCollapsed)}
+          readOnly={isSpectator}
         />
 
         {/* Editor Area */}
@@ -484,8 +593,9 @@ export default function RoomPage() {
           {sidebarTab === 'settings' && (
             <RoomSettingsPanel
               roomNanoid={nanoid}
-              isOwner={userRole === 'owner' || !isSpectator}
+              isOwner={isOwner}
               onOpenShowcaseModal={() => setShowCreateShowcase(true)}
+              onCloseRoom={() => setShowCloseModal(true)}
             />
           )}
         </div>
@@ -510,6 +620,46 @@ export default function RoomPage() {
 
       {showCreateShowcase && nanoid && (
         <CreateShowcaseModal roomNanoid={nanoid} onClose={() => setShowCreateShowcase(false)} />
+      )}
+
+      {/* Close Room Confirmation Modal (Owner Only) */}
+      {showCloseModal && isOwner && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-sm rounded-xl border border-surface-800 bg-surface-900 p-5 shadow-2xl">
+            <div className="mb-3 flex items-center gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-rose-500/10 text-rose-400 border border-rose-500/20">
+                <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                  <path d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </div>
+              <div>
+                <h3 className="text-sm font-semibold text-white">Close Room?</h3>
+                <p className="text-xs text-surface-400">Permanently close this session</p>
+              </div>
+            </div>
+            <p className="mb-4 text-xs text-surface-300 leading-relaxed">
+              Are you sure you want to close <span className="font-semibold text-white">{roomTitle || nanoid}</span>? All participants will be disconnected and this room will no longer accept edits.
+            </p>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowCloseModal(false)}
+                disabled={isClosingRoom}
+                className="rounded-lg border border-surface-700 bg-surface-800 px-3.5 py-1.5 text-xs font-medium text-surface-300 hover:bg-surface-700 hover:text-white transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleCloseRoom}
+                disabled={isClosingRoom}
+                className="rounded-lg bg-rose-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 transition-colors shadow-xs disabled:opacity-50"
+              >
+                {isClosingRoom ? 'Closing...' : 'Close Room'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

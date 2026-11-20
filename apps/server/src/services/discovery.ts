@@ -137,8 +137,8 @@ function toFeedRoom(
     ...r,
     member_count: ((r.room_members as Array<{ count: number }>) ?? [])[0]?.count ?? 0,
     room_members: undefined,
-    // Present only to drive the college join; never part of the payload.
     users: undefined,
+    owner: r.owner ?? null,
     ...extra,
   };
 }
@@ -186,7 +186,7 @@ export async function discoverRooms(params: {
     if (trendingIds.length > 0) {
       const { data: rooms } = await supabaseRead
         .from('rooms')
-        .select('*, room_members(count)')
+        .select('*, room_members(count), owner:users!owner_id(id, username, display_name, avatar_url)')
         .in('id', trendingIds)
         .in('room_type', DISCOVERABLE_ROOM_TYPES)
         .eq('is_live', true)
@@ -235,7 +235,7 @@ export async function discoverRooms(params: {
   let query = supabaseRead
     .from('rooms')
     .select(
-      collegeId ? `*, room_members(count), ${COLLEGE_OWNER_JOIN}` : '*, room_members(count)',
+      collegeId ? `*, room_members(count), owner:users!owner_id(id, username, display_name, avatar_url), ${COLLEGE_OWNER_JOIN}` : '*, room_members(count), owner:users!owner_id(id, username, display_name, avatar_url)',
       { count: 'exact' },
     )
     .eq('is_live', true)

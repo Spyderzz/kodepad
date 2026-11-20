@@ -13,8 +13,7 @@
  * - Ticking runs only while the buffer holds something the delayed doc has not
  *   caught up to yet, so an idle room costs nothing
  */
-import * as Y from 'yjs';
-import * as awarenessProtocol from 'y-protocols/awareness';
+import { Y, awarenessProtocol } from '../lib/yjs.js';
 import { logger } from '../lib/logger.js';
 
 interface BufferedUpdate {

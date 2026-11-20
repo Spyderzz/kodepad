@@ -8,7 +8,7 @@
  * 4. Merge → apply shadow updates to main YDoc
  * 5. Auto-promotion → promote spectator to collaborator after N approved
  */
-import * as Y from 'yjs';
+import { Y } from '../lib/yjs.js';
 import { supabase } from './supabase.js';
 import { redis } from './redis.js';
 import { logger } from '../lib/logger.js';

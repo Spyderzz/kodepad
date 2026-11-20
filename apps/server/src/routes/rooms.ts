@@ -325,7 +325,7 @@ router.get('/', optionalAuth, async (req, res, next) => {
   try {
     const { data: rooms, error } = await supabase
       .from('rooms')
-      .select('id, nanoid, title, description, room_type, language, tags, is_live, owner_id, spectator_delay, created_at, closed_at, room_members(count)')
+      .select('id, nanoid, title, description, room_type, language, tags, is_live, owner_id, spectator_delay, created_at, closed_at, room_members(count), owner:users!owner_id(id, username, display_name, avatar_url)')
       .eq('is_live', true)
       .eq('room_type', 'public')
       .is('closed_at', null)
@@ -366,6 +366,7 @@ router.get('/:nanoid', optionalAuth, async (req, res, next) => {
       .from('rooms')
       .select(`
         *,
+        owner:users!owner_id(id, username, display_name, avatar_url),
         room_members(
           id, room_id, user_id, role, joined_at,
           users!inner(id, username, display_name, avatar_url)
@@ -386,10 +387,28 @@ router.get('/:nanoid', optionalAuth, async (req, res, next) => {
     }
 
     const { room_members: members, ...room } = roomWithMembers as unknown as RoomRow & {
+      owner?: { id: string; username: string; display_name: string | null; avatar_url: string | null } | null;
       room_members?: Array<Record<string, unknown>> | null;
     };
 
     const memberList = members ?? [];
+
+    let isOwner = false;
+    let userRole: 'owner' | 'collaborator' | 'spectator' = 'spectator';
+    let dbUserId: string | null = null;
+
+    if (clerkId) {
+      dbUserId = await resolveDbUserId(clerkId);
+      if (dbUserId) {
+        if (room.owner_id === dbUserId) {
+          isOwner = true;
+          userRole = 'owner';
+        } else {
+          const userMember = memberList.find((m) => (m.user_id as string) === dbUserId);
+          userRole = (userMember?.role as 'collaborator' | 'spectator') ?? 'spectator';
+        }
+      }
+    }
 
     // Private and college rooms must not leak their metadata or member roster to
     // unauthenticated callers or to non-members. This is the same access gate the
@@ -403,7 +422,6 @@ router.get('/:nanoid', optionalAuth, async (req, res, next) => {
         return;
       }
 
-      const dbUserId = await resolveDbUserId(clerkId);
       const isMember = dbUserId !== null && memberList.some((m) => (m.user_id as string) === dbUserId);
       if (!isMember) {
         res.status(403).json({
@@ -417,6 +435,8 @@ router.get('/:nanoid', optionalAuth, async (req, res, next) => {
       success: true,
       data: {
         ...room,
+        is_owner: isOwner,
+        user_role: userRole,
         member_count: memberList.length,
         members: memberList,
       },

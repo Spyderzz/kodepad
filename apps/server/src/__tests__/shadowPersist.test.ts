@@ -6,7 +6,7 @@
  * has been merged and deleted must not come back.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import * as Y from 'yjs';
+import { Y } from '../lib/yjs.js';
 
 const { redisStore, ops, mockRedis, mockSupabase, mockGetRoomState } = vi.hoisted(() => {
   const store = new Map<string, string>();

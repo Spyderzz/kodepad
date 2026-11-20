@@ -12,7 +12,7 @@
  * The tool result annotates which source answered, so the model knows whether it
  * is looking at live state or last-known metadata.
  */
-import * as Y from 'yjs';
+import { Y } from '../../../lib/yjs.js';
 import { redis } from '../../redis.js';
 import { supabase } from '../../supabase.js';
 import { getRoomState, type RoomState as RoomStateEntry } from '../../../ws/roomState.js';

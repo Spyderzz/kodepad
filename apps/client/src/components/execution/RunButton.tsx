@@ -39,7 +39,7 @@ export function RunButton({ onRun, isRunning, disabled }: RunButtonProps) {
 
       {/* Tooltip */}
       <span className="pointer-events-none absolute -top-8 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-md bg-surface-800/90 px-2.5 py-1 text-[10px] text-surface-300 opacity-0 shadow-lg backdrop-blur-sm transition-opacity group-hover:opacity-100">
-        {isRunning ? 'Executing...' : 'Run (Ctrl+Enter)'}
+        {isRunning ? 'Executing...' : disabled ? 'Sign in to run code' : 'Run (Ctrl+Enter)'}
       </span>
     </button>
   );

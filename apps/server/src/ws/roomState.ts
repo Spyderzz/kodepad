@@ -5,7 +5,7 @@
  * This module only depends on `yjs` — not y-websocket — so it can
  * be safely imported by services and tests that don't need WS relay.
  */
-import * as Y from 'yjs';
+import { Y } from '../lib/yjs.js';
 
 // ─── Types ──────────────────────────────────────────────────────
 

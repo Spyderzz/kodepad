@@ -8,7 +8,7 @@
  */
 import type { IncomingMessage } from 'node:http';
 import type { WebSocket } from 'ws';
-import * as Y from 'yjs';
+import { Y } from '../lib/yjs.js';
 import { setupWSConnection, getYDoc, docs as yDocs } from 'y-websocket/bin/utils';
 import type { WSSharedDoc } from 'y-websocket/bin/utils';
 

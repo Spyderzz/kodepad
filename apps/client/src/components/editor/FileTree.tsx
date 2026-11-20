@@ -12,11 +12,12 @@ interface FileTreeProps {
   onFileDelete: (path: string) => Promise<void>;
   collapsed?: boolean;
   onToggle?: () => void;
+  readOnly?: boolean;
 }
 
 export function FileTree({
   files, currentFile, onFileSelect, onFileCreate, onFileDelete,
-  collapsed, onToggle,
+  collapsed, onToggle, readOnly = false,
 }: FileTreeProps) {
   const [creating, setCreating] = useState(false);
   const [newPath, setNewPath] = useState('');
@@ -55,15 +56,17 @@ export function FileTree({
         <span className="text-[10px] font-semibold uppercase tracking-widest text-surface-500">
           Files
         </span>
-        <button
-          onClick={() => setCreating(true)}
-          className="rounded-md p-1 text-surface-500 hover:text-white hover:bg-surface-800/60 transition-colors"
-          title="New file"
-        >
-          <svg className="h-3.5 w-3.5" viewBox="0 0 16 16" fill="none">
-            <path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-          </svg>
-        </button>
+        {!readOnly && (
+          <button
+            onClick={() => setCreating(true)}
+            className="rounded-md p-1 text-surface-500 hover:text-white hover:bg-surface-800/60 transition-colors"
+            title="New file"
+          >
+            <svg className="h-3.5 w-3.5" viewBox="0 0 16 16" fill="none">
+              <path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+            </svg>
+          </button>
+        )}
       </div>
 
       {/* File list */}
@@ -110,15 +113,17 @@ export function FileTree({
               <FileIcon ext={ext} />
               <span className="flex-1 truncate text-xs">{file.path.split('/').pop()}</span>
               {file.dirty && <span className="shrink-0 text-[9px] text-warning">●</span>}
-              <button
-                onClick={(e) => { e.stopPropagation(); onFileDelete(file.path); }}
-                className="shrink-0 rounded p-0.5 opacity-0 group-hover:opacity-100 hover:bg-surface-700/60 transition-all"
-                title="Delete file"
-              >
-                <svg className="h-3 w-3" viewBox="0 0 12 12" fill="none">
-                  <path d="M3 3l6 6M9 3l-6 6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-                </svg>
-              </button>
+              {!readOnly && (
+                <button
+                  onClick={(e) => { e.stopPropagation(); onFileDelete(file.path); }}
+                  className="shrink-0 rounded p-0.5 opacity-0 group-hover:opacity-100 hover:bg-surface-700/60 transition-all"
+                  title="Delete file"
+                >
+                  <svg className="h-3 w-3" viewBox="0 0 12 12" fill="none">
+                    <path d="M3 3l6 6M9 3l-6 6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                  </svg>
+                </button>
+              )}
             </div>
           );
         })}
