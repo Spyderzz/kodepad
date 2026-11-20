@@ -29,6 +29,9 @@ jobs:
             dist/github-contribution-grid-snake.svg
             dist/github-contribution-grid-snake-dark.svg?palette=github-dark
 
+      - name: Prevent Vercel from deploying output branch
+        run: echo '{"git":{"deploymentEnabled":false}}' > dist/vercel.json
+
       - name: Push github-contribution-grid-snake.svg to the output branch
         uses: crazy-max/ghaction-github-pages@v3.1.0
         with:

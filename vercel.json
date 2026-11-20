@@ -5,6 +5,11 @@
   "outputDirectory": "apps/client/dist",
   "installCommand": "npm install",
   "cleanUrls": true,
+  "git": {
+    "deploymentEnabled": {
+      "output": false
+    }
+  },
   "rewrites": [
     {
       "source": "/api/:path*",

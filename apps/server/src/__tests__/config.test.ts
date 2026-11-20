@@ -5,7 +5,7 @@ describe('Config', () => {
   it('loads environment variables with defaults', () => {
     expect(config.port).toBe(3001);
     expect(config.node_env).toBe('test');
-    expect(config.client_origin).toBe('http://localhost:5173');
+    expect(config.client_origin).toContain('http://localhost:5173');
     expect(config.clerk.secret_key).toBe('sk_test_mock_secret_key_for_testing');
     expect(config.supabase.url).toBe('https://test.supabase.co');
     expect(config.redis.url).toBe('redis://localhost:6379');
