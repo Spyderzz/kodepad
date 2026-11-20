@@ -6,8 +6,7 @@
  */
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { useAuth } from '@clerk/clerk-react';
-import { apiGet } from '../services/api';
-import { getSessionToken } from '../services/api';
+import { apiGet, getSessionToken, getWsBase } from '../services/api';
 
 export interface ChatMessage {
   id: string;
@@ -95,12 +94,7 @@ export function useChat({ nanoid }: UseChatOptions): UseChatReturn {
       if (cancelled) return;
 
       // Build WebSocket URL
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const host = window.location.hostname;
-      const port = import.meta.env.DEV ? '3001' : (window.location.port ? window.location.port : '');
-      const defaultWsBase = `${protocol}//${host}${port ? `:${port}` : ''}`;
-      const wsBase = (import.meta.env.VITE_WS_URL || defaultWsBase).replace(/\/$/, '');
-      let wsUrl = `${wsBase}/ws/chat/${nanoid}`;
+      let wsUrl = `${getWsBase()}/ws/chat/${nanoid}`;
 
       // Add auth token if signed in
       if (isSignedIn) {

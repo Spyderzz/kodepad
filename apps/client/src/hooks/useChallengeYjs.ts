@@ -9,7 +9,7 @@ import { useState, useEffect, useCallback } from 'react';
 import * as Y from 'yjs';
 import { WebsocketProvider } from 'y-websocket';
 import { useAuth } from '@clerk/clerk-react';
-import { getSessionToken } from '../services/api';
+import { getSessionToken, getWsBase } from '../services/api';
 
 interface UseChallengeYjsOptions {
   roomNanoid: string;
@@ -48,12 +48,7 @@ export function useChallengeYjs({ roomNanoid, candidateDbUserId }: UseChallengeY
     let wsProvider: WebsocketProvider | null = null;
 
     // Build WS URL with optional candidate param.
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const host = window.location.hostname;
-    const port = import.meta.env.DEV ? '3001' : (window.location.port ? window.location.port : '');
-    const defaultWsBase = `${protocol}//${host}${port ? `:${port}` : ''}`;
-    const wsBase = (import.meta.env.VITE_WS_URL || defaultWsBase).replace(/\/$/, '');
-    const base = `${wsBase}/ws/challenge/${roomNanoid}`;
+    const base = `${getWsBase()}/ws/challenge/${roomNanoid}`;
 
     const connect = async () => {
       let token: string | null = null;

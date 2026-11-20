@@ -108,3 +108,21 @@ export class ApiError extends Error {
     this.name = 'ApiError';
   }
 }
+
+/**
+ * Returns the WebSocket base URL for real-time collaboration.
+ * Uses VITE_WS_URL if set; defaults to localhost:3001 in dev/local,
+ * and wss://kodepad.onrender.com in production.
+ */
+export function getWsBase(): string {
+  if (import.meta.env.VITE_WS_URL) {
+    return (import.meta.env.VITE_WS_URL as string).replace(/\/$/, '');
+  }
+  const isLocal = typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+  if (isLocal) {
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${protocol}//${window.location.hostname}:3001`;
+  }
+  return 'wss://kodepad.onrender.com';
+}
+

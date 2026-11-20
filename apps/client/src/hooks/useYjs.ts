@@ -14,7 +14,7 @@ import { WebsocketProvider } from 'y-websocket';
 import { IndexeddbPersistence } from 'y-indexeddb';
 import { useAuth, useUser } from '@clerk/clerk-react';
 import { getUserColor } from '../lib/colors';
-import { getSessionToken } from '../services/api';
+import { getSessionToken, getWsBase } from '../services/api';
 import type { AwarenessUser } from '@kodepad/shared';
 
 interface UseYjsOptions {
@@ -61,12 +61,7 @@ export function useYjs({ nanoid }: UseYjsOptions): UseYjsReturn {
       if (cancelled) return;
 
       // Build WebSocket URL
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const host = window.location.hostname;
-      const port = import.meta.env.DEV ? '3001' : (window.location.port ? window.location.port : '');
-      const defaultWsBase = `${protocol}//${host}${port ? `:${port}` : ''}`;
-      const wsBase = (import.meta.env.VITE_WS_URL || defaultWsBase).replace(/\/$/, '');
-      const wsUrl = `${wsBase}/ws/room/${nanoid}`;
+      const wsUrl = `${getWsBase()}/ws/room/${nanoid}`;
 
       // Create Yjs document
       const yDoc = new Y.Doc();
