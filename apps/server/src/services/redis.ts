@@ -74,7 +74,16 @@ export async function publishUserEjection(roomNanoid: string, userId: string): P
   }
 }
 
-export async function checkRedisConnection(): Promise<boolean> {
+let lastRedisCheckTime = 0;
+let lastRedisCheckResult = true;
+const REDIS_CHECK_CACHE_MS = 30_000;
+
+export async function checkRedisConnection(force = false): Promise<boolean> {
+  const now = Date.now();
+  if (!force && now - lastRedisCheckTime < REDIS_CHECK_CACHE_MS) {
+    return lastRedisCheckResult;
+  }
+
   try {
     // Only (re)connect when the client is truly down ('close' = never connected
     // or ended). Calling connect() on a 'connecting'/'wait' client can throw
@@ -84,9 +93,13 @@ export async function checkRedisConnection(): Promise<boolean> {
       await redis.connect();
     }
     const pong = await redis.ping();
-    return pong === 'PONG';
+    lastRedisCheckResult = pong === 'PONG';
+    lastRedisCheckTime = now;
+    return lastRedisCheckResult;
   } catch (err) {
     logger.error('Redis connection check failed', { error: (err as Error).message });
+    lastRedisCheckResult = false;
+    lastRedisCheckTime = now;
     return false;
   }
 }

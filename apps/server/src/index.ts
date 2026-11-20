@@ -95,6 +95,14 @@ app.use((req, _res, next) => {
   next();
 });
 
+// ─── Health / Liveness Check ─────────────────────────────────
+// Lightweight probe for Render, uptime monitors, and load balancers.
+// Bypasses auth, rate limiting, and database/Redis checks entirely so pings
+// never consume Upstash/Redis quotas.
+app.get(['/health', '/api/v1/health/ping'], (_req, res) => {
+  res.status(200).json({ status: 'ok', uptime: process.uptime() });
+});
+
 // ─── Clerk JWT Authentication ────────────────────────────────
 // Strict mode: a presented-but-invalid bearer token is rejected with 401 rather
 // than silently downgraded to anonymous. A request with no token still continues
@@ -109,14 +117,19 @@ app.use('/api/v1', (req, res, next) => clerkAuth(req, res, next, { authenticate:
 // this, so a route's tighter budget is never spent by unrelated traffic.
 // Fails open: a Redis outage should degrade throttling, not the whole API.
 
-app.use(
-  '/api/v1',
-  rateLimit({
-    bucket: 'global',
-    max_requests: config.rate_limit.global_per_min,
-    fail_open: true,
-  }),
-);
+const globalRateLimiter = rateLimit({
+  bucket: 'global',
+  max_requests: config.rate_limit.global_per_min,
+  fail_open: true,
+});
+
+app.use('/api/v1', (req, res, next) => {
+  // Never rate-limit health checks — keep Render/uptime probes from burning Redis tokens
+  if (req.path === '/health' || req.path.startsWith('/health/')) {
+    return next();
+  }
+  return globalRateLimiter(req, res, next);
+});
 
 // ─── Routes ──────────────────────────────────────────────────
 

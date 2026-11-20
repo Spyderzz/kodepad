@@ -60,16 +60,31 @@ export async function resolveDbUserId(clerkId: string): Promise<string | null> {
   }
 }
 
-export async function checkDbConnection(): Promise<boolean> {
+let lastDbCheckTime = 0;
+let lastDbCheckResult = true;
+const DB_CHECK_CACHE_MS = 30_000;
+
+export async function checkDbConnection(force = false): Promise<boolean> {
+  const now = Date.now();
+  if (!force && now - lastDbCheckTime < DB_CHECK_CACHE_MS) {
+    return lastDbCheckResult;
+  }
+
   try {
     const { error } = await supabase.from('users').select('id').limit(1);
     if (error) {
       logger.error('Database connection check failed', { error: error.message });
+      lastDbCheckResult = false;
+      lastDbCheckTime = now;
       return false;
     }
+    lastDbCheckResult = true;
+    lastDbCheckTime = now;
     return true;
   } catch (err) {
     logger.error('Database connection check threw', { error: (err as Error).message });
+    lastDbCheckResult = false;
+    lastDbCheckTime = now;
     return false;
   }
 }
